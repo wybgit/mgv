@@ -1,0 +1,23 @@
+# Local development overlay. No credentials. Start via scripts/start-dsh.sh.
+- id: agent-default-model
+  config:
+    provider: intern
+    model: intern-latest
+- id: llm-pi-ai
+  config:
+    providers:
+      intern:
+        apiKeyEnv: INTERN_API_KEY
+        api: openai-completions
+        baseURL: https://chat.intern-ai.org.cn/api/v1
+        models:
+          - id: intern-latest
+            name: Intern Latest
+            contextWindow: 32768
+            maxTokens: 8192
+            input: [text]
+- insert:
+    - id: mgv-model-harness
+      name: /mnt/d/wyb/mgv/integrations/dsh/index.js
+      config:
+        endpoint: http://127.0.0.1:8600

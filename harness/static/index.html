@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>模型泛化验证 · 开发诊断</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">◈ MODEL HARNESS <span>开发诊断入口</span></div>
+    <button id="settingsButton">在线配置</button>
+  </header>
+  <div class="entry-notice">
+    <strong>主要产品入口：DSH 对话插件</strong>
+    <span>本页用于本机配置、计划和证据诊断。当前 SS928 只验证 ATC 转换；仿真和精度未执行。</span>
+  </div>
+  <div class="layout">
+    <aside>
+      <div class="row"><h2>泛化任务</h2><button id="newButton">新建</button></div>
+      <div id="projects"></div>
+      <p class="muted">一个泛化任务承载一个验证主题，可多次追加 task。每个 task 对应一个模型、一次验证。</p>
+    </aside>
+    <main>
+      <section id="welcome">
+        <div class="eyebrow">开发诊断 · 意图、模型与证据</div>
+        <h1>围绕测试意图补齐覆盖</h1>
+        <p>面向 NPU 编译器验证工程师：用自然语言设计算子、级联与结构测试，保留模型与执行证据。</p>
+        <div class="card">
+          <h2>从 DSH 开始验证</h2>
+          <ol>
+            <li>在 DSH 中创建或继续一个泛化任务。</li>
+            <li>描述测试点并生成 task；默认执行，也可仅生成计划。</li>
+            <li>查看各工具结果和末尾日志分析，用本页回看配置与产物。</li>
+          </ol>
+          <p class="muted">本页也支持开发诊断操作。离线演示使用固定模型，不代表 AI 理解任意需求；ORT 回环不代表 NPU 验证通过。</p>
+        </div>
+      </section>
+      <section id="workspace" hidden>
+        <div class="eyebrow">开发诊断 · 泛化任务</div>
+        <h1 id="projectTitle"></h1>
+        <div id="modeBanner" class="notice"></div>
+        <div id="metrics" class="metrics"></div>
+        <section class="card">
+          <div class="row"><h2>生成 task</h2><span>追加覆盖 · 保留历史</span></div>
+          <label for="intent">本次验证需求</label>
+          <textarea id="intent" rows="4" placeholder="例如：验证 Conv 与 Relu 级联；保持 kernel=3，补充非对齐通道和小尺寸边界。"></textarea>
+          <div id="rules" class="rule-options"></div>
+          <div class="controls">
+            <label>本批 task 数量上限 <input id="limit" type="number" min="1" max="50" value="3"></label>
+            <label><input id="planOnly" type="checkbox">仅生成计划</label>
+            <label><input id="unchanged" type="checkbox">上传模型无改动验证</label>
+          </div>
+          <div class="row">
+            <label class="upload">上传参考 ONNX <input id="upload" type="file" accept=".onnx"></label>
+            <span id="reference" class="muted">未上传参考模型</span>
+          </div>
+          <div class="actions">
+            <button id="generateButton" class="primary">生成 task</button>
+            <button id="executeButton" disabled>暂无待执行计划</button>
+          </div>
+          <p id="actionHelp" class="muted">默认生成后自动执行；也可仅生成计划。</p>
+        </section>
+        <section>
+          <div class="row"><h2>测试点与执行结果</h2><button id="refreshButton">刷新</button></div>
+          <div id="tasks"></div>
+        </section>
+        <section class="card"><h2>生成批次与覆盖说明</h2><div id="batches"></div></section>
+        <section class="card">
+          <h2>产物与证据</h2>
+          <p class="muted">DSL、模型、输入数据、工具结果与日志按 task 和修复次数归档；未执行阶段不会产生对应输出。</p>
+          <div id="files"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+  <dialog id="settings">
+    <form id="settingsForm">
+      <div class="row"><h2>开发诊断配置</h2><button type="button" id="closeSettings">关闭</button></div>
+      <p class="muted">DSH 是主要入口。本页配置领域服务的开发实例；新批次生效，已有计划保留快照。API Key 不回传页面。</p>
+      <div class="settings-grid">
+        <label>生成模式<select id="mode"><option value="demo">离线演示（固定 Relu 模型）</option><option value="llm">LLM 自然语言生成</option></select></label>
+        <label>模型修复预算<input id="repairs" type="number" min="0" max="5"></label>
+        <label>Base URL（包含 /v1）<input id="baseUrl" placeholder="http://localhost:8000/v1"></label>
+        <label>模型名称<input id="modelName"></label>
+        <label>API Key<input id="apiKey" type="password" autocomplete="new-password" placeholder="留空保留已有密钥"></label>
+        <label>温度<input id="temperature" type="number" min="0" max="2" step="0.1"></label>
+        <label>LLM 超时（秒）<input id="llmTimeout" type="number" min="1" max="600"></label>
+        <label><input id="clearKey" type="checkbox">清除已保存 API Key</label>
+      </div>
+      <details class="advanced-settings">
+        <summary>高级：验证工具配置（JSON）</summary>
+        <p class="muted">每个工具独立输出结果。此处保留可扩展的插件配置，供可信管理员使用；command 可执行本机程序。适配约定见 docs/PLUGINS.md。</p>
+        <label for="tools">工具配置 JSON</label><textarea id="tools" rows="13" spellcheck="false"></textarea>
+      </details>
+      <div class="actions"><button class="primary" type="submit">保存配置</button></div>
+    </form>
+  </dialog>
+  <dialog id="newProject">
+    <form id="newForm">
+      <h2>新建泛化任务</h2>
+      <label>验证主题<input id="newTitle" required maxlength="200" placeholder="例如：Conv 参数与级联验证"></label>
+      <div class="actions"><button class="primary">创建</button><button type="button" id="cancelNew">取消</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
