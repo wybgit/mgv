@@ -23,4 +23,30 @@ settings的LLM参数为base_url、protocol、model、temperature、timeout、max
 配置快照不包含api_key。首选环境引用与DSH宿主凭据，不建立新的账户系统。
 
 错误JSON为`{error: message}`。当前部分错误仍为文本消息，后续需补齐统一错误码与API版本迁移。
+## 真实工作台接口增量设计（待实现，不是现有API声明）
+保留generate字段和execute全部planned的既有行为。DSH客户端访问宿主同源代理，由宿主转发固定worker路径；不允许任意URL转发，不能移除Origin校验绕过跨源问题。
+
+| 建议端点 | 契约 |
+|---|---|
+| GET /api/projects/{id}/calls | 调用记录，含call_id、role、batch/task、status、时间、模型、reasoning_available和输出引用 |
+| GET /api/projects/{id}/events?after={cursor} | 可恢复游标的真实状态/输出事件；实现可为SSE或轮询。输出与reasoning摘要分开，API未给时availability=false |
+| POST /api/projects/{id}/reports | 固定当时输入集合并触发任务覆盖分析，返回report_id和状态，不覆盖旧版本 |
+| GET /api/projects/{id}/reports | 版本列表，标明正式/部分报告及快照时间 |
+| GET /api/projects/{id}/reports/{report_id} | manifest、scope、coverage/evidence、gaps、unexecuted、unknown、recommendations及分析状态 |
+| GET /api/projects/{id}/preview/{path} | 受限文件预览，类型/大小/截断/行号明示；原下载接口不变 |
+| POST /api/projects/{id}/view-model | 请求本地Netron查看，参数仅允许任务内ONNX引用，不接任意系统路径或外部URL |
+
+五类交付索引从已有计划、task、artifact、tool result、analysis和新report投影，返回类型、标题、来源ID、版本、文件引用。不得把报告完成当成验证通过。
+开发可根据宿主能力细化端点，但须同步本文和验收记录。reasoning内容只限服务端API实际返回摘要，所有调用数据先脱敏；不提供获取模型内部隐藏推理的接口。
 生产部署前必须增加访问控制、凭据提供方隔离、任务配额和上传/产物生命周期管理；当前不承诺生产多用户服务。
+
+## 2026-11-22 工作台实际接口
+
+上述增量已在本轮开发实现，独立验收状态见本轮reviews，不能仅据文档视为通过。DSH下均加同源前缀`/mgv`；宿主使用浏览器认证和Host/Origin栅栏。`GET /mgv/workbench/`是正式客户端iframe页面，历史`/`仍为开发诊断页。
+
+- calls返回记录数组，events为轮询投影`{schema_version,cursor,events,streaming:false}`，不提供伪造token流。
+- reports POST返回`{report_id,status:"queued"}`；GET列表/详情含不可变manifest引用及哈希、用例事实coverage、需求批次requirements、缺口与分析。排队尚未落盘可返回404并说明，报告进行中阻止追加。
+- deliverables返回`{schema_version,campaign_id,groups:[{id,title,items?,files}]}`，五类id为design/cases/resources/results/analysis。每条file必须实际存在。
+- preview返回`{schema_version,file,type,text,lines:[{line,text}],truncated}`，最多1MiB。
+- `GET /api/projects/{id}/dot/{path}`返回Graphviz隔离SVG；危险外部资源属性/超时明确报错。
+- view-model POST体`{file:"任务内相对ONNX路径"}`，返回`{url,offline:true,version:"9.3.7"}`，url是固定模型token的同源Netron入口。资源只能读取批准包资源和该模型；拒绝远程URL/query、任务外路径及符号链接。代理保留隔离CSP。

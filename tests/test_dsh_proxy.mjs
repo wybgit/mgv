@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {allowedRoute, mountWorkbench} from '../integrations/dsh/proxy.js';
+const id='a'.repeat(32);
+assert(allowedRoute(`/api/projects/${id}/generate`,'POST'));
+assert(allowedRoute(`/api/projects/${id}/netron/token/model.onnx`,'GET'));
+assert(!allowedRoute('/api/settings','PUT'));
+assert(!allowedRoute(`/api/projects/${id}/files/../settings.json`,'GET'));
+assert(!allowedRoute(`/api/projects/${id}/files/%2e%2e/x`,'GET'));
+assert(!allowedRoute('/https://evil.example','GET'));
+assert(!allowedRoute(`/api/projects/${id}/execute`,'GET'));
+assert.throws(()=>mountWorkbench({},'https://evil.example'));
+let route;
+mountWorkbench({effect(fn){fn();},webServer:{register(r){route=r;return()=>{};}},connection:{requestRejection(){return 401;}}},'http://127.0.0.1:8600');
+let status;
+await route.handler({url:'/mgv/api/projects',method:'GET'}, {writeHead(s){status=s;},end(){}});
+assert.equal(status,401);
+console.log('DSH proxy route/admission checks passed');

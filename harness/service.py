@@ -34,13 +34,60 @@ def digest(value):
 
 
 def llm(config, system, payload, folder, tag):
+    from .analysis import redact
+    from .workbench import clean
+    folder = Path(folder)
+    root = next((p for p in [folder, *folder.parents] if (p / "project.json").is_file()), None)
+    call_id = uid()
+    role = {"plan": "Planner", "generate": "Generator", "intent-review": "Reviewer", "analysis": "Analyst", "coverage-analysis": "CoverageAnalyst"}.get(tag, tag)
+    relative = folder.relative_to(root).parts if root else ()
+    record = {"schema_version": "1.0", "call_id": call_id, "role": role, "tag": tag, "status": "running", "started_at": now(), "finished_at": None, "model": config["llm"]["model"], "streaming": False, "reasoning_available": False, "reasoning_summary": None, "output": None, "batch_id": relative[1] if len(relative) > 1 and relative[0] == "batches" else None, "task_id": relative[1] if len(relative) > 1 and relative[0] == "tasks" else None}
+    record["campaign_id"] = root.name if root else None
+    def save():
+        if root:
+            from .storage import Store
+            serialized = json.dumps(clean(record), ensure_ascii=False)
+            secret = config["llm"].get("api_key")
+            if secret:
+                serialized = serialized.replace(secret, "[REDACTED]")
+            Store(root).write(f"calls/{call_id}.json", json.loads(serialized))
+    save()
+    try:
+        result = _llm(config, system, payload, folder, tag)
+        record.update(status="completed", output=clean(result))
+        metadata = folder / f"{tag}-metadata.json"
+        if metadata.exists():
+            details = json.loads(metadata.read_text(encoding="utf-8"))
+            record.update(model=details.get("model") or record["model"], reasoning_available=bool(details.get("reasoning_summary")), reasoning_summary=details.get("reasoning_summary"))
+        return result
+    except Exception as exc:
+        record.update(status="failed", error=redact(str(exc)))
+        raise
+    finally:
+        for kind, filename in (("request_file", f"{tag}-request.json"), ("response_file", f"{tag}-response.txt")):
+            path = folder / filename
+            if root and path.is_file():
+                record[kind] = path.relative_to(root).as_posix()
+        response_file = folder / f"{tag}-response.txt"
+        if record["output"] is None and response_file.is_file():
+            record["output"] = response_file.read_text(encoding="utf-8")
+        record["finished_at"] = now()
+        save()
+
+
+def _llm(config, system, payload, folder, tag):
     """OpenAI-compatible Chat Completions. Persist prompts/responses, never credentials."""
     c = config["llm"]
     system += "\n面向用户的标题、目的、说明和分析请使用中文；JSON字段名、算子、参数和日志原文保持准确。"
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+    from .analysis import redact
+    key = c.get("api_key") or os.environ.get(c.get("api_key_env", "INTERN_API_KEY"), "")
+    def safe(text):
+        text = redact(text)
+        return text.replace(key, "[REDACTED]") if key else text
+    system = safe(system)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": safe(json.dumps(payload, ensure_ascii=False))}]
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{tag}-request.json").write_text(json.dumps(messages, ensure_ascii=False, indent=2), encoding="utf-8")
-    key = c.get("api_key") or os.environ.get(c.get("api_key_env", "INTERN_API_KEY"), "")
     protocol = c.get("protocol", "openai-completions")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
     stage_limits = {"plan": 2048, "intent-review": 1024, "analysis": 2048}
@@ -55,8 +102,11 @@ def llm(config, system, payload, folder, tag):
     req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=c["timeout"]) as response:
         body = json.load(response)
-    (folder / f"{tag}-metadata.json").write_text(json.dumps({"model": body.get("model"), "usage": body.get("usage"), "finish_reason": body.get("choices", [{}])[0].get("finish_reason"), "metadata": body.get("metadata")}, ensure_ascii=False, indent=2), encoding="utf-8")
+    message = body.get("choices", [{}])[0].get("message", {})
+    reasoning = message.get("reasoning_summary") or message.get("reasoning_content")
+    (folder / f"{tag}-metadata.json").write_text(safe(json.dumps({"model": body.get("model"), "usage": body.get("usage"), "finish_reason": body.get("choices", [{}])[0].get("finish_reason"), "reasoning_summary": reasoning}, ensure_ascii=False, indent=2)), encoding="utf-8")
     raw = body["choices"][0]["message"]["content"] if protocol == "openai-completions" else "\n".join(x["text"] for x in body["content"] if x["type"] == "text")
+    raw = safe(raw)
     (folder / f"{tag}-response.txt").write_text(raw, encoding="utf-8")
     if raw.strip().startswith("```"):
         raw = "\n".join(raw.strip().splitlines()[1:-1])
@@ -72,6 +122,9 @@ class Service:
         for path in store.root.glob("projects/*/project.json"):
             p = store.read(str(path.relative_to(store.root)))
             changed = False
+            if p.get("report_busy"):
+                p["report_busy"] = False
+                changed = True
             for batch in p["batches"]:
                 if batch["status"] in ("planning", "queued"):
                     batch["status"] = "interrupted"
@@ -82,6 +135,17 @@ class Service:
                     changed = True
             if changed:
                 store.write(str(path.relative_to(store.root)), p)
+            for call_file in path.parent.glob("calls/*.json"):
+                record = store.read(str(call_file.relative_to(store.root)))
+                if record.get("status") == "running":
+                    record.update(status="interrupted", finished_at=now(), error="服务重启，调用结果未知")
+                    store.write(str(call_file.relative_to(store.root)), record)
+            for report_file in path.parent.glob("reports/*/report.json"):
+                record = store.read(str(report_file.relative_to(store.root)))
+                if record.get("status") == "running":
+                    record.update(status="interrupted", finished_at=now())
+                    record["analysis"] = {"source": "fallback", "summary": "报告分析被服务重启中断；输入快照保留，未确认覆盖解释。"}
+                    store.write(str(report_file.relative_to(store.root)), record)
 
     def config(self):
         return self.store.read("settings.json")
@@ -100,6 +164,31 @@ class Service:
     def task_update(self, pid, tid, **values):
         self.store.update(pid, lambda p: next(t for t in p["tasks"] if t["id"] == tid).update(values))
 
+    def busy(self, pid):
+        p = self.get(pid)
+        return bool(p.get("report_busy")) or any(b["status"] in ("queued", "planning") for b in p["batches"]) or any(t["status"] in ("queued", "running") for t in p["tasks"])
+
+    def request_report(self, pid):
+        with self.store.lock:
+            if self.busy(pid):
+                raise ValueError("任务执行或报告分析中，请稍后重试")
+            rid = uid()
+            self.store.update(pid, lambda p: p.update(report_busy=True))
+            self.pool.submit(self.make_report, pid, self.config(), rid)
+        return rid
+
+    def make_report(self, pid, config, report_id=None):
+        from .workbench import generate_report
+        with self.store.lock:
+            p = self.get(pid)
+            if any(t["status"] in ("queued", "running") for t in p["tasks"]):
+                return
+            self.store.update(pid, lambda p: p.update(report_busy=True))
+        try:
+            return generate_report(self, pid, config, llm, report_id)
+        finally:
+            self.store.update(pid, lambda p: p.update(report_busy=False))
+
     def generate(self, pid, text, rules, limit, plan_only, unchanged=False):
         config = self.config()
         if config["mode"] == "llm" and (not config["llm"]["base_url"] or not config["llm"]["model"]):
@@ -111,7 +200,7 @@ class Service:
         batch = {"id": uid(), "request": text, "rules": rules, "limit": limit, "plan_only": plan_only, "unchanged": unchanged, "status": "queued", "created_at": now(), "config": public}
         with self.store.lock:
             p = self.get(pid)
-            if any(b["status"] in ("planning", "queued") for b in p["batches"]) or any(t["status"] in ("queued", "running") for t in p["tasks"]):
+            if self.busy(pid):
                 raise ValueError("此任务仍有生成或执行工作，请完成后追加")
             # Snapshot the reference for this generation batch.
             batch["reference"] = copy.deepcopy(p["reference"])
@@ -149,12 +238,17 @@ class Service:
                 known.add(key)
                 added.append({**item, "id": uid(), "batch_id": bid, "fingerprint": key, "status": "planned", "created_at": now(), "results": [], "attempts": []})
             self.store.update(pid, lambda p: p["tasks"].extend(added))
+            self.store.write(f"projects/{pid}/batches/{bid}/test-design.json", {"schema_version": "1.0", "batch": batch, "plan": answer, "task_ids": [task["id"] for task in added], "duplicates": duplicates})
+            for task in added:
+                self.store.write(f"projects/{pid}/cases/{task['id']}.json", {"schema_version": "1.0", "campaign_id": pid, "task_id": task["id"], "batch_id": bid, "title": task["title"], "intent": task["intent"], "spec": task["spec"], "rule": task["rule"], "created_at": task["created_at"]})
             update(status="planned" if batch["plan_only"] else "completed", coverage=answer.get("coverage", ""), added=len(added), duplicates=duplicates)
             if not batch["plan_only"]:
                 for task in added:
                     self.task_update(pid, task["id"], status="queued")
                 for task in added:
                     self.execute(pid, task["id"], config)
+                if not added:
+                    self.make_report(pid, config)
         except Exception as exc:
             (folder / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
             update(status="failed", error=str(exc))
@@ -162,6 +256,8 @@ class Service:
     def start(self, pid):
         with self.store.lock:
             p = self.get(pid)
+            if p.get("report_busy"):
+                raise ValueError("覆盖报告分析中，请稍后执行")
             if any(b["status"] in ("queued", "planning") for b in p["batches"]):
                 raise ValueError("请等待生成 task 完成")
             tasks = [t for t in p["tasks"] if t["status"] == "planned"]
@@ -263,4 +359,10 @@ class Service:
             except Exception as exc:
                 self.task_update(pid, tid, analysis={"source": "fallback", "bug_assessment": "inconclusive", "error": str(exc)})
             finally:
-                self.task_update(pid, tid, status=terminal_status, stage="finished", finished_at=now())
+                with self.store.lock:
+                    self.task_update(pid, tid, status=terminal_status, stage="finished", finished_at=now())
+                    last = not any(t["status"] in ("queued", "running") for t in self.get(pid)["tasks"])
+                    if last:
+                        self.store.update(pid, lambda p: p.update(report_busy=True))
+                if last:
+                    self.make_report(pid, config)

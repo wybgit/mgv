@@ -149,9 +149,11 @@ def create_app(data_dir=None):
         file.save(dest)
         try:
             info = summary(dest)
+            import onnx
+            onnx.checker.check_model(onnx.load(str(dest)), full_check=True)
         except Exception:
             dest.unlink(missing_ok=True)
-            raise
+            raise ValueError("ONNX无法解析或校验失败，原参考模型未改变") from None
         ref = {"file": name, "summary": info, "sha256": hashlib.sha256(dest.read_bytes()).hexdigest()}
         try:
             parsed = load_dsl(dest)
@@ -178,4 +180,8 @@ def create_app(data_dir=None):
         project(pid)
         return send_from_directory(store.root / "projects" / pid, name, as_attachment=True)
 
+    from .workbench_api import register_workbench_api
+    register_workbench_api(app, service, project)
+    from .artifact_views import register as register_artifact_views
+    register_artifact_views(app, service, project)
     return app

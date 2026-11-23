@@ -1,0 +1,393 @@
+<div id="mgv-dsh-prototype" aria-label="DSH 内模型泛化工作台交互方案">
+  <div class="mgv-prototype-notice"><strong>交互原型 · 模拟数据</strong><span>DSH 宿主布局示意，未接入真实 DSH 执行服务；模拟任务数据仅在本页内存，刷新即重置。</span></div>
+  <div class="mgv-shell">
+    <aside class="mgv-host-sidebar" aria-label="宿主导航示意">
+      <div class="mgv-wordmark">deepseek <span>Harness</span></div>
+      <div class="mgv-host-caption">宿主区域 · 布局示意</div>
+      <div class="mgv-host-item">工作区 <strong>模型验证</strong></div>
+      <div class="mgv-host-item">会话与工具</div>
+      <div class="mgv-host-divider"></div>
+      <h2>泛化主题</h2>
+      <div data-ui="campaign-list"></div>
+      <button type="button" class="mgv-button mgv-new-theme cursor-interaction" data-action="new-theme">新建泛化任务</button>
+      <p class="mgv-note">一个主题可多批追加 task，历史结果持续保留。泛化主题不等于聊天会话。</p>
+    </aside>
+    <main class="mgv-host-main">
+      <div class="mgv-host-top"><span>模型验证 / 插件工作台</span><span class="mgv-model-route">DSH 模型设置 · intern-latest（示意）</span></div>
+      <div class="mgv-product-head"><div><div class="mgv-kicker">MODEL GENERALIZATION</div><h1>模型泛化验证</h1></div><div class="mgv-inline"><span class="mgv-scope-tag">SS928 · ATC 转换</span><button type="button" class="mgv-button cursor-interaction" data-action="reset">重置演示</button></div></div>
+      <p class="mgv-scope-note">当前方案只验收到模型转换。仿真、NPU 精度均未执行；执行收尾、工具结果和 LLM 判断分别呈现。</p>
+      <div data-ui="workspace"></div>
+      <div class="mgv-live-message" data-ui="message" role="status" aria-live="polite"></div>
+    </main>
+  </div>
+</div>
+<style>
+#mgv-dsh-prototype {
+  --mgv-page: light-dark(#ffffff, #171b23);
+  --mgv-sidebar: light-dark(#f5f7fb, #202630);
+  --mgv-text: light-dark(#21324c, #e4eaf4);
+  --mgv-muted: light-dark(#5c6c82, #a9b7ca);
+  --mgv-line: light-dark(#dce3ee, #3a4557);
+  --mgv-soft: light-dark(#eef3fc, #29364b);
+  --mgv-accent: light-dark(#315fc4, #a5c0ff);
+  --mgv-primary: light-dark(#315fc4, #b5caff);
+  --mgv-on-primary: light-dark(#ffffff, #14264c);
+  --mgv-good: light-dark(#22644b, #9dd8bc);
+  --mgv-good-bg: light-dark(#eaf7ef, #213d34);
+  --mgv-warn: light-dark(#805b18, #f1ce87);
+  --mgv-warn-bg: light-dark(#fff5df, #423822);
+  --mgv-bad: light-dark(#9b3540, #ffb7c0);
+  --mgv-bad-bg: light-dark(#fff0f1, #472c34);
+  color: var(--mgv-text);
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  width: 100%;
+}
+#mgv-dsh-prototype * { box-sizing: border-box; }
+#mgv-dsh-prototype [hidden] { display: none !important; }
+#mgv-dsh-prototype h1, #mgv-dsh-prototype h2, #mgv-dsh-prototype h3, #mgv-dsh-prototype h4, #mgv-dsh-prototype p { margin: 0; }
+#mgv-dsh-prototype h1 { font-size: 22px; font-weight: 600; }
+#mgv-dsh-prototype h2 { font-size: 16px; font-weight: 600; }
+#mgv-dsh-prototype h3 { font-size: 14px; font-weight: 600; }
+#mgv-dsh-prototype h4 { font-size: 13px; font-weight: 600; }
+#mgv-dsh-prototype .mgv-prototype-notice { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 12px 0; font-size: 12px; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-prototype-notice strong { color: var(--mgv-text); font-weight: 600; }
+#mgv-dsh-prototype .mgv-shell { display: grid; grid-template-columns: 168px minmax(0, 1fr); background: var(--mgv-page); border: 1px solid var(--mgv-line); border-radius: 12px; overflow: clip; }
+#mgv-dsh-prototype .mgv-host-sidebar { background: var(--mgv-sidebar); padding: 22px 14px; border-right: 1px solid var(--mgv-line); min-width: 0; }
+#mgv-dsh-prototype .mgv-wordmark { font-size: 19px; font-weight: 600; color: var(--mgv-accent); letter-spacing: -.5px; }
+#mgv-dsh-prototype .mgv-wordmark span { display: block; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-host-caption { font-size: 11px; color: var(--mgv-muted); margin: 14px 0 18px; }
+#mgv-dsh-prototype .mgv-host-item { padding: 8px 0; font-size: 12px; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-host-item strong { display: block; color: var(--mgv-text); font-weight: 500; }
+#mgv-dsh-prototype .mgv-host-divider { border-top: 1px solid var(--mgv-line); margin: 20px 0; }
+#mgv-dsh-prototype .mgv-host-sidebar h2 { font-size: 12px; margin-bottom: 10px; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-host-main { padding: 0 24px 24px; min-width: 0; }
+#mgv-dsh-prototype .mgv-host-top { display: flex; flex-wrap: wrap; gap: 5px 14px; justify-content: space-between; border-bottom: 1px solid var(--mgv-line); margin-bottom: 24px; padding: 14px 0; color: var(--mgv-muted); font-size: 11px; }
+#mgv-dsh-prototype .mgv-model-route { padding-right: 60px; }
+#mgv-dsh-prototype .mgv-product-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+#mgv-dsh-prototype .mgv-kicker { font-size: 10px; letter-spacing: .14em; color: var(--mgv-muted); margin-bottom: 4px; }
+#mgv-dsh-prototype .mgv-scope-tag { background: var(--mgv-soft); color: var(--mgv-accent); padding: 5px 9px; border-radius: 5px; font-size: 11px; white-space: nowrap; }
+#mgv-dsh-prototype .mgv-scope-note { color: var(--mgv-muted); font-size: 12px; margin: 10px 0 22px; }
+#mgv-dsh-prototype .mgv-button { font: inherit; font-size: 12px; padding: 8px 12px; border: 1px solid var(--mgv-line); border-radius: 6px; background: var(--mgv-page); color: var(--mgv-text); min-height: 36px; }
+#mgv-dsh-prototype .mgv-button:hover { background: var(--mgv-soft); }
+#mgv-dsh-prototype .mgv-button:disabled { opacity: .5; cursor: not-allowed; }
+#mgv-dsh-prototype .mgv-primary { background: var(--mgv-primary); color: var(--mgv-on-primary); border-color: var(--mgv-primary); }
+#mgv-dsh-prototype .mgv-primary:hover { background: var(--mgv-primary); opacity: .92; }
+#mgv-dsh-prototype .mgv-theme-button { width: 100%; text-align: left; margin: 6px 0; overflow-wrap: anywhere; }
+#mgv-dsh-prototype .mgv-theme-button[aria-pressed="true"] { background: var(--mgv-soft); border-color: var(--mgv-accent); }
+#mgv-dsh-prototype .mgv-new-theme { width: 100%; margin: 12px 0; }
+#mgv-dsh-prototype .mgv-note { font-size: 12px; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-theme-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+#mgv-dsh-prototype .mgv-theme-head p { font-size: 12px; color: var(--mgv-muted); margin-top: 4px; }
+#mgv-dsh-prototype .mgv-tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--mgv-line); margin-bottom: 20px; padding-bottom: 7px; }
+#mgv-dsh-prototype .mgv-tab { border: 0; background: transparent; font: inherit; font-size: 12px; color: var(--mgv-muted); padding: 8px 11px; border-radius: 5px; }
+#mgv-dsh-prototype .mgv-tab[aria-selected="true"] { color: var(--mgv-accent); background: var(--mgv-soft); font-weight: 600; }
+#mgv-dsh-prototype .mgv-body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 24px; align-items: start; }
+#mgv-dsh-prototype .mgv-content { min-width: 0; }
+#mgv-dsh-prototype .mgv-context { background: var(--mgv-sidebar); border-radius: 8px; padding: 14px; min-width: 0; }
+#mgv-dsh-prototype .mgv-context h3 { margin-bottom: 10px; }
+#mgv-dsh-prototype .mgv-context p { font-size: 12px; color: var(--mgv-muted); margin: 10px 0; overflow-wrap: anywhere; }
+#mgv-dsh-prototype .mgv-context .mgv-button { width: 100%; margin-top: 8px; }
+#mgv-dsh-prototype .mgv-field { display: grid; gap: 6px; margin: 16px 0; min-width: 0; }
+#mgv-dsh-prototype .mgv-field > span, #mgv-dsh-prototype .mgv-label { font-size: 12px; font-weight: 500; }
+#mgv-dsh-prototype input:not([type="checkbox"]):not([type="radio"]), #mgv-dsh-prototype textarea, #mgv-dsh-prototype select { width: 100%; font: inherit; font-size: 14px; background: var(--mgv-page); color: var(--mgv-text); border: 1px solid var(--mgv-line); border-radius: 6px; padding: 9px 10px; min-width: 0; }
+#mgv-dsh-prototype textarea { resize: vertical; line-height: 1.65; }
+#mgv-dsh-prototype input[type="file"] { font-size: 12px !important; }
+#mgv-dsh-prototype .mgv-inline, #mgv-dsh-prototype .mgv-actions { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+#mgv-dsh-prototype .mgv-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; min-height: 34px; }
+#mgv-dsh-prototype .mgv-configuration { border-top: 1px solid var(--mgv-line); border-bottom: 1px solid var(--mgv-line); padding: 14px 0; margin: 16px 0; }
+#mgv-dsh-prototype .mgv-actions { margin-top: 18px; }
+#mgv-dsh-prototype .mgv-compact-list { list-style: none; padding: 0; margin: 0; }
+#mgv-dsh-prototype .mgv-task-row { border-top: 1px solid var(--mgv-line); padding: 14px 0; }
+#mgv-dsh-prototype .mgv-task-row:first-child { border-top: 0; }
+#mgv-dsh-prototype .mgv-task-head { display: flex; justify-content: space-between; gap: 10px; align-items: start; flex-wrap: wrap; }
+#mgv-dsh-prototype .mgv-task-row p { font-size: 12px; margin-top: 5px; color: var(--mgv-muted); }
+#mgv-dsh-prototype .mgv-task-row .mgv-button { margin-top: 10px; }
+#mgv-dsh-prototype .mgv-status { display: inline-flex; font-size: 11px; padding: 3px 7px; border-radius: 4px; background: var(--mgv-soft); color: var(--mgv-muted); white-space: normal; }
+#mgv-dsh-prototype .mgv-status.good { background: var(--mgv-good-bg); color: var(--mgv-good); }
+#mgv-dsh-prototype .mgv-status.warn { background: var(--mgv-warn-bg); color: var(--mgv-warn); }
+#mgv-dsh-prototype .mgv-status.bad { background: var(--mgv-bad-bg); color: var(--mgv-bad); }
+#mgv-dsh-prototype .mgv-batch { margin: 12px 0 22px; }
+#mgv-dsh-prototype .mgv-batch-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px; padding-bottom: 6px; }
+#mgv-dsh-prototype .mgv-callout { border-left: 3px solid var(--mgv-accent); background: var(--mgv-soft); padding: 10px 12px; margin: 12px 0; font-size: 12px; }
+#mgv-dsh-prototype .mgv-coverage { margin: 10px 0 14px; font-size: 12px; color: var(--mgv-muted); }
+#mgv-dsh-prototype details { margin: 12px 0; }
+#mgv-dsh-prototype summary { font-size: 12px; color: var(--mgv-accent); }
+#mgv-dsh-prototype pre { background: var(--mgv-sidebar); padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--mgv-text); margin: 8px 0; }
+#mgv-dsh-prototype .mgv-detail-section { border-top: 1px solid var(--mgv-line); padding-top: 15px; margin-top: 15px; }
+#mgv-dsh-prototype .mgv-detail-section h3 { margin-bottom: 8px; }
+#mgv-dsh-prototype .mgv-detail-section p, #mgv-dsh-prototype .mgv-detail-section li { font-size: 12px; }
+#mgv-dsh-prototype mark { color: var(--mgv-warn); background: var(--mgv-warn-bg); }
+#mgv-dsh-prototype .mgv-stage-list { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0; }
+#mgv-dsh-prototype .mgv-stage-list span { background: var(--mgv-soft); padding: 4px 7px; border-radius: 4px; font-size: 11px; }
+#mgv-dsh-prototype .mgv-live-message { color: var(--mgv-muted); font-size: 12px; margin-top: 14px; }
+#mgv-dsh-prototype .mgv-error { color: var(--mgv-bad); background: var(--mgv-bad-bg); padding: 10px; border-radius: 5px; margin-bottom: 12px; font-size: 12px; }
+#mgv-dsh-prototype .mgv-tool-outcome { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 7px 0; }
+#mgv-dsh-prototype .mgv-summary-line { font-size: 12px; color: var(--mgv-muted); margin: 10px 0; }
+#mgv-dsh-prototype .mgv-sample-tag { font-size: 10px; color: var(--mgv-muted); margin-left: 6px; }
+@media (max-width: 900px) {
+  #mgv-dsh-prototype .mgv-body-grid { grid-template-columns: minmax(0, 1fr); }
+  #mgv-dsh-prototype .mgv-context { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; }
+  #mgv-dsh-prototype .mgv-context p { margin: 0; }
+  #mgv-dsh-prototype .mgv-context .mgv-button { margin: 0; width: auto; }
+  #mgv-dsh-prototype .mgv-model-route { padding-right: 0; }
+}
+@media (max-width: 540px) {
+  #mgv-dsh-prototype .mgv-shell { grid-template-columns: minmax(0, 1fr); }
+  #mgv-dsh-prototype .mgv-host-sidebar { border-right: 0; border-bottom: 1px solid var(--mgv-line); padding: 14px; }
+  #mgv-dsh-prototype .mgv-wordmark span { display: inline; margin-left: 7px; }
+  #mgv-dsh-prototype .mgv-host-item, #mgv-dsh-prototype .mgv-host-divider, #mgv-dsh-prototype .mgv-host-sidebar > .mgv-note { display: none; }
+  #mgv-dsh-prototype .mgv-host-caption { margin: 4px 0 12px; }
+  #mgv-dsh-prototype .mgv-host-main { padding: 0 14px 20px; }
+  #mgv-dsh-prototype .mgv-context { display: block; }
+  #mgv-dsh-prototype .mgv-context p { margin: 8px 0; }
+  #mgv-dsh-prototype .mgv-context .mgv-button { margin-top: 8px; }
+  #mgv-dsh-prototype .mgv-tabs { gap: 3px; }
+  #mgv-dsh-prototype .mgv-tab { padding: 8px; }
+  #mgv-dsh-prototype .mgv-button { min-height: 40px; }
+  #mgv-dsh-prototype .mgv-new-theme { margin: 6px 0; }
+  #mgv-dsh-prototype .mgv-task-head { display: block; }
+  #mgv-dsh-prototype .mgv-task-head .mgv-status { margin-top: 7px; }
+}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('mgv-dsh-prototype');
+  const pane = root.querySelector('[data-ui="workspace"]');
+  const list = root.querySelector('[data-ui="campaign-list"]');
+  const message = root.querySelector('[data-ui="message"]');
+  const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
+  const labels = {
+    planned: ['待执行计划', ''], queued: ['已排队', ''], running: ['执行中 · ATC 转换', ''],
+    completed: ['执行已完成', ''], interrupted: ['执行已中断', 'warn'],
+    conversion_passed: ['转换通过', 'good'], conversion_rejected: ['转换被拒绝', 'bad'],
+    not_configured: ['工具未配置', 'warn'], not_run: ['未执行', ''],
+  };
+  function badge(value) {
+    const [label, tone] = labels[value] || [value, ''];
+    return `<span class="mgv-status ${tone}">${escape(label)}</span>`;
+  }
+  const makeTask = (index, batch, referenceMode, secondTool) => ({
+    id: `T${String(batch).padStart(2, '0')}-${String(index + 1).padStart(2, '0')}`,
+    title: referenceMode === 'unchanged' ? '参考模型无改动验证' : (batch === 1 ? ['Conv+Relu 基线', '非对齐通道边界', '小尺寸级联边界'] : ['更小空间尺寸边界', '单通道级联边界', '非方形输入边界'])[index % 3],
+    intent: referenceMode === 'unchanged' ? '保留原 ONNX，不经 DSL 重建。' : (batch === 1 ? ['kernel=3 / stride=1 / 输入 [1,3,8,8]', '改变通道配置，保留 Conv+Relu 结构。', '输入 [1,3,3,3]，验证退化尺寸。'] : ['补充不同空间取值，保留原级联意图。', '补充更小通道配置，保留原结构。', '补充高宽不同的静态输入。'])[index % 3],
+    status: 'planned', outcome: index % 3 === 1 ? 'conversion_rejected' : 'conversion_passed',
+    repairs: index % 3 === 2 ? 1 : 0, secondTool, mode: referenceMode,
+  });
+  const initial = {
+    campaigns: [{id: 'C-01', title: '卷积级联与边界', reference: '', mode: 'reference',
+      batches: [{id: 1, request: '验证 Conv+Relu，并补充通道与小尺寸边界。', coverage: '基础结构、非对齐通道、小尺寸级联；尚未验证 dilation 与残差连接。',
+        tasks: [0,1,2].map(index => ({...makeTask(index, 1, 'reference', true), status: 'completed'}))}],
+      request: '', count: 3, planOnly: false, rules: ['baseline', 'shape'], secondTool: false}],
+    active: 'C-01', view: 'results', selectedTask: null, creating: false, createTitle: '', error: '', errorField: '',
+  };
+  let state = JSON.parse(JSON.stringify(initial));
+  let epoch = 0;
+  const preferenceViews = ['request', 'plan', 'execution', 'results', 'append', 'detail'];
+  const exampleIds = initial.campaigns[0].batches[0].tasks.map(task => task.id);
+  function applyPreference(value) {
+    const preference = value?.privateContent;
+    if (preference?.version !== 1 || !preferenceViews.includes(preference.view)) return;
+    if (preference.view === 'detail' && !exampleIds.includes(preference.selectedExampleTask)) return;
+    state.view = preference.view;
+    state.selectedTask = exampleIds.includes(preference.selectedExampleTask) ? preference.selectedExampleTask : null;
+    if (state.view === 'detail' && !allTasks().some(task => task.id === state.selectedTask)) state.view = 'results';
+  }
+  function rememberPreference() {
+    if (!window.openai?.setWidgetState) return;
+    // Only presentation choices: never save user requests, model filenames or generated tasks.
+    window.openai.setWidgetState({modelContent: {prototype: true, view: state.view},
+      privateContent: {version: 1, view: state.view,
+        selectedExampleTask: exampleIds.includes(state.selectedTask) ? state.selectedTask : null}}).catch(() => {});
+  }
+  function campaign() { return state.campaigns.find(item => item.id === state.active); }
+  function allTasks(item = campaign()) { return item?.batches.flatMap(batch => batch.tasks) || []; }
+  function busy() { return allTasks().some(task => ['running', 'queued'].includes(task.status)); }
+  function say(text) { message.textContent = text; }
+  function contextPanel(item) {
+    return `<aside class="mgv-context" aria-label="对话辅助示意"><div><h3>对话辅助 <span class="mgv-sample-tag">模拟</span></h3>
+      <p>当前操作对象：${escape(item.title)}。这里继续补充需求，沿用同一泛化主题。</p>
+      <p>建议补充：小尺寸边界。历史转换失败将保留，不会自动改图消除。</p></div>
+      <button class="mgv-button cursor-interaction" type="button" data-action="suggest">采用建议并继续泛化</button>
+      <details><summary>模型配置归属</summary><p>复用 DSH 原生模型设置；此处仅示意，不录入密钥或创建第二套账户。</p></details></aside>`;
+  }
+  function form(item, append) {
+    const ref = item.reference;
+    return `<h3>${append ? '补充需求，生成下一批 task' : '描述本次验证需求'}</h3>
+      ${append ? `<p class="mgv-summary-line">已有 ${item.batches.length} 批、${allTasks(item).length} 个 task。新增批次只追加，不覆盖旧结果。</p>` : ''}
+      <label class="mgv-field"><span>自然语言需求</span><textarea rows="3" data-field="request" placeholder="描述算子、级联、shape、类型与想补充的边界…">${escape(item.request)}</textarea></label>
+      ${state.errorField === 'request' && state.error ? `<p class="mgv-error" role="alert">${escape(state.error)}</p>` : ''}
+      <div class="mgv-label">泛化规则（可多选）</div><div class="mgv-inline">
+        ${[['baseline','基础结构'],['shape','形状边界'],['cascade','级联连接']].map(([value, title]) => `<label class="mgv-check"><input type="checkbox" data-rule="${value}" ${item.rules.includes(value) ? 'checked' : ''}>${title}</label>`).join('')}
+      </div>
+      ${state.errorField === 'rules' && state.error ? `<p class="mgv-error" role="alert">${escape(state.error)}</p>` : ''}
+      <details ${state.errorField === 'reference' && state.error ? 'open' : ''}><summary>参考 ONNX 与验证语义</summary>
+        <label class="mgv-field"><span>选择本地文件（只记录文件名，不上传）</span><input type="file" accept=".onnx" data-field="reference-file"></label>
+        <div class="mgv-inline"><button type="button" class="mgv-button cursor-interaction" data-action="sample-model">载入示例 ONNX（模拟）</button><span class="mgv-note">${escape(ref || '未选择参考模型')}</span></div>
+        ${ref ? '<p class="mgv-note">结构摘要示意：Conv→Relu · 静态 FP32。未读取真实文件，这不是所选文件的解析结果。</p>' : ''}
+        <label class="mgv-check"><input type="radio" name="mgv-ref-mode" value="reference" data-field="mode" ${item.mode === 'reference' ? 'checked' : ''}>参考结构生成新模型（无文件时按描述生成）</label>
+        <label class="mgv-check"><input type="radio" name="mgv-ref-mode" value="unchanged" data-field="mode" ${item.mode === 'unchanged' ? 'checked' : ''}>原样验证此 ONNX（需要模型，生成 1 个 task）</label>
+        <p class="mgv-note">参考结构生成可能改变权重与缺陷触发条件；原样验证才保留原 ONNX。此处仅演示交互。</p>
+        ${state.errorField === 'reference' && state.error ? `<p class="mgv-error" role="alert">${escape(state.error)}</p>` : ''}
+      </details>
+      <div class="mgv-configuration"><div class="mgv-label">验证环境</div><p class="mgv-note">SS928 · SVP_NNN PC 1.0.6.0 · Docker 环境档案（模拟）</p>
+        <label class="mgv-check"><input type="checkbox" data-field="secondTool" ${item.secondTool ? 'checked' : ''}>同时展示另一工具的独立结果（示例未配置）</label>
+        <p class="mgv-note">各工具分别判定，不提供横向对比。当前 ATC-only，仿真和精度未执行。</p>
+      </div>
+      <div class="mgv-inline"><label class="mgv-field"><span>本批 task 数量</span><select data-field="count" ${item.mode === 'unchanged' ? 'disabled' : ''}><option value="1" ${item.count === 1 || item.mode === 'unchanged' ? 'selected' : ''}>1 个</option><option value="3" ${item.count === 3 && item.mode !== 'unchanged' ? 'selected' : ''}>3 个</option></select></label>
+        <label class="mgv-check"><input type="checkbox" data-field="planOnly" ${item.planOnly ? 'checked' : ''}>仅生成计划</label></div>
+      <div class="mgv-actions"><button class="mgv-button mgv-primary cursor-interaction" type="button" data-action="generate" ${busy() ? 'disabled' : ''}>生成 task（模拟）</button></div>
+      <p class="mgv-summary-line">默认生成后执行；每个 task 只验证一次。模型修复次数不增加 task 数量。</p>`;
+  }
+  function taskRows(tasks, canInspect) {
+    return `<ul class="mgv-compact-list">${tasks.map(task => `<li class="mgv-task-row"><div class="mgv-task-head"><div><h3>${escape(task.id)} · ${escape(task.title)}</h3><p>${escape(task.intent)}</p></div>${badge(task.status)}</div>
+      ${task.status === 'completed' ? `<div class="mgv-tool-outcome"><span class="mgv-note">SS928 ATC</span>${badge(task.outcome)}<span class="mgv-note">精度：未执行</span></div>` : ''}
+      ${task.status === 'completed' && task.repairs ? '<p>模型自身修复 1 次 · 仍是同一个 task</p>' : ''}
+      ${canInspect ? `<button class="mgv-button cursor-interaction" type="button" data-action="detail" data-task="${task.id}">查看 task 详情</button>` : ''}</li>`).join('')}</ul>`;
+  }
+  function batches(item, view) {
+    const pending = allTasks(item).filter(task => task.status === 'planned');
+    if (!item.batches.length) return '<p class="mgv-note">尚无 task。先在“需求”中描述测试点并生成计划。</p>';
+    const parts = item.batches.map(batch => {
+      const shown = view === 'plan' ? batch.tasks.filter(task => task.status === 'planned') : batch.tasks;
+      if (!shown.length) return '';
+      return `<section class="mgv-batch"><div class="mgv-batch-head"><h3>批次 ${batch.id} · ${shown.length} 个 task</h3><span class="mgv-note">${view === 'plan' ? '尚未执行' : '模拟记录'}</span></div>
+        <p class="mgv-coverage">${escape(batch.coverage)}</p><details><summary>查看本批原始需求</summary><p class="mgv-note">${escape(batch.request)}</p></details>${taskRows(shown, view !== 'plan')}</section>`;
+    }).join('');
+    const content = parts || '<p class="mgv-note">当前没有待执行计划；已完成结果保留在“结果”中。</p>';
+    return `${view === 'results' ? '<p class="mgv-summary-line">执行已完成不等于工具通过。下面分别呈现每个 task 的执行与转换结果。</p>' : ''}${content}
+      ${view === 'plan' || view === 'execution' ? `<div class="mgv-actions"><button class="mgv-button mgv-primary cursor-interaction" type="button" data-action="run-all" ${!pending.length || busy() ? 'disabled' : ''}>执行全部 ${pending.length} 个待运行计划（模拟）</button></div><p class="mgv-summary-line">执行范围为此主题中的全部待运行计划，不重新执行已完成 task。</p>` : ''}`;
+  }
+  function taskDetail(item) {
+    const task = allTasks(item).find(value => value.id === state.selectedTask);
+    if (!task) return '<p class="mgv-note">请选择一个 task 查看模型、工具结果和分析证据。</p>';
+    const done = task.status === 'completed';
+    const failed = task.outcome === 'conversion_rejected';
+    return `<button type="button" class="mgv-button cursor-interaction" data-action="back-results">返回结果</button>
+      <div class="mgv-theme-head" style="margin-top:16px"><div><h2>${escape(task.id)} · ${escape(task.title)}</h2><p>${escape(task.intent)}</p></div>${badge(task.status)}</div>
+      <div class="mgv-stage-list" aria-label="task 验证阶段"><span>DSL 生成${task.mode === 'unchanged' ? '：跳过' : done ? '：完成' : '：未确认完成'}</span><span>ONNX 检查${done ? '：完成' : '：未确认完成'}</span><span>ATC 转换${done ? '：已收尾' : '：未收尾'}</span><span>日志分析${done ? '：完成' : '：未执行'}</span></div>
+      <section class="mgv-detail-section"><h3>模型与修复</h3><p>${task.mode === 'unchanged' ? '原 ONNX 无改动验证，未重建 DSL。' : done ? '标准域 opset13 · 静态 FP32 · DSL 与模型关联归档。' : '计划目标：标准域 opset13 · 静态 FP32；模型尚未确认生成。'}</p>
+        <p>${!done ? '尚无已完成的模型生成或修复记录。' : task.repairs ? '第 1 次生成发生 shape 不一致；修复 1 次后通过模型检查。修复未增加 task，也未改变测试意图。' : '模型自身修复 0 次。'}${failed && done ? '合法模型的转换拒绝被保留，没有自动改图回炉。' : ''}</p>
+        ${done && task.mode !== 'unchanged' ? `<details><summary>模型 JSON DSL（模拟片段）</summary><pre>${escape(JSON.stringify({Case_Name: task.id, Opset: 13, Model_Inputs: ['x'], Model_Outputs: ['y'], Nodes: [{Node_Name: 'conv1', Op_Type: 'Conv'}, {Node_Name: 'relu1', Op_Type: 'Relu'}]}, null, 2))}</pre></details>` : '<p>无已生成的 DSL 产物。</p>'}</section>
+      <section class="mgv-detail-section"><h3>验证工具结果</h3><div class="mgv-tool-outcome"><strong>SS928 ATC</strong>${done ? badge(task.outcome) : badge(task.status)}</div>
+        <p>执行环境：svp-1.0.6.0 · 转换${done ? (failed ? '返回拒绝' : '生成 OM') : '尚未收尾'}（模拟）。仿真：未执行；精度：未执行。</p>
+        ${task.secondTool ? `<div class="mgv-tool-outcome"><strong>另一工具档案</strong>${badge('not_configured')}</div><p>此工具独立记录配置状态，未执行验证，不影响 SS928 的结果。</p>` : ''}
+        <details><summary>状态扩展示例</summary><p>${badge('future_tool_state')} · 未知状态保留原始值，不擅自归为成功或失败。</p></details></section>
+      <section class="mgv-detail-section"><h3>LLM 日志分析 <span class="mgv-sample-tag">模拟判断</span></h3>
+        <p><strong>${!done ? '尚未分析' : failed ? '证据不足，需进一步判断' : '未发现缺陷迹象'}</strong>${done ? ` · 置信度 ${failed ? '0.64' : '0.95'}（模型自评，非缺陷概率；模拟）` : ''}</p>
+        <p>${!done ? '待本次工具执行结束后生成分析。' : failed ? '转换日志报告该参数配置不受支持。仅凭合法 ONNX 和转换拒绝，不能确认编译器 bug。' : '模拟日志显示转换正常收尾，未发现崩溃或断言迹象；不包含精度结论。'}</p>
+        ${done ? `<h4 style="margin-top:12px">日志证据</h4><details><summary>打开 ${task.id}/atc.log · 第 ${failed ? '12' : '28'} 行（模拟）</summary><pre>${failed ? '11  checking operator parameters\n<mark>12  [ERROR] parameter configuration is not supported</mark>\n13  conversion rejected' : '27  begin binary code generating\n<mark>28  end binary code generating</mark>\n29  Mapper process complete'}</pre></details>
+          <h4>建议下一步</h4><p>${failed ? '核对该版本工具规格；保留原模型和配置，人工判断是否符合应支持范围。' : '归档模型与环境；在同一主题继续补充未覆盖结构。'}</p>
+          <details><summary>查看原始分析 JSON（模拟）</summary><pre>${escape(JSON.stringify({bug_assessment: failed ? 'inconclusive' : 'unlikely', evidence: [{file: `${task.id}/atc.log`, line: failed ? 12 : 28}], hypothesis_only: true}, null, 2))}</pre></details>` : ''}
+        <p class="mgv-note">分析不能替代程序结果或人工根因确认。</p></section>
+      <section class="mgv-detail-section"><h3>产物归档（模拟）</h3><p>${done ? `${task.mode === 'unchanged' ? '原始 ONNX' : 'case.json · model.onnx'} · input-0.bin · ${!failed ? 'model.om · ' : ''}atc.log · analysis.json` : '尚无已完成的验证产物。'}</p><p class="mgv-note">此原型不生成或下载真实文件。</p></section>`;
+  }
+  function render() {
+    list.innerHTML = state.campaigns.map(item => `<button type="button" class="mgv-button mgv-theme-button cursor-interaction" data-action="select-theme" data-id="${item.id}" aria-pressed="${state.active === item.id}">${escape(item.title)}<br><span class="mgv-note">${item.batches.length} 批 · ${allTasks(item).length} 个 task</span></button>`).join('');
+    if (state.creating) {
+      pane.innerHTML = `<h2>新建泛化任务</h2><p class="mgv-note">先确定一个长期验证主题，后续需求和多个批次都在此主题中追加。</p>
+        ${state.error ? `<p class="mgv-error" role="alert">${escape(state.error)}</p>` : ''}
+        <label class="mgv-field"><span>验证主题名称</span><input data-field="createTitle" placeholder="例如：卷积参数与级联验证" value="${escape(state.createTitle)}"></label>
+        <div class="mgv-actions"><button type="button" class="mgv-button mgv-primary cursor-interaction" data-action="create">创建主题（模拟）</button><button type="button" class="mgv-button cursor-interaction" data-action="cancel-create">取消</button></div>`;
+      return;
+    }
+    const item = campaign();
+    const tabs = [['request','需求'],['plan','计划'],['execution','执行'],['results','结果'],['append','继续泛化']];
+    const activeTab = state.view === 'detail' ? 'results' : state.view;
+    pane.innerHTML = `<div class="mgv-theme-head"><div><h2>${escape(item.title)}</h2><p>主题 ${item.id} · ${item.batches.length} 个批次 · ${allTasks(item).length} 个独立 task</p></div><span class="mgv-note">示例内容均为模拟</span></div>
+      <div class="mgv-tabs" role="tablist" aria-label="泛化任务工作步骤">${tabs.map(([id, label]) => `<button type="button" role="tab" id="mgv-tab-${id}" class="mgv-tab cursor-interaction" aria-controls="mgv-prototype-content" aria-selected="${activeTab === id}" data-action="view" data-view="${id}">${label}</button>`).join('')}</div>
+      ${state.error && !state.errorField ? `<p class="mgv-error" role="alert">${escape(state.error)}</p>` : ''}
+      <div class="mgv-body-grid"><section class="mgv-content" id="mgv-prototype-content" role="tabpanel" aria-labelledby="mgv-tab-${state.view === 'detail' ? 'results' : state.view}">
+        ${state.view === 'request' || state.view === 'append' ? form(item, state.view === 'append') : state.view === 'detail' ? taskDetail(item) : batches(item, state.view)}
+      </section>${contextPanel(item)}</div>`;
+  }
+  async function runAll() {
+    const runEpoch = epoch;
+    const item = campaign();
+    const tasks = allTasks(item).filter(task => task.status === 'planned');
+    if (!tasks.length || busy()) return;
+    tasks.forEach(task => { task.status = 'queued'; });
+    state.view = 'execution'; state.error = ''; render();
+    say('正在模拟执行全部待运行计划；不会调用模型 API、Docker 或 ATC。');
+    for (const task of tasks) {
+      task.status = 'running'; render();
+      await new Promise(resolve => setTimeout(resolve, 450));
+      if (epoch !== runEpoch) return;
+      task.status = 'completed'; render();
+    }
+    if (state.active === item.id) state.view = 'results';
+    render(); rememberPreference(); say('模拟执行已收尾。请分别检查工具结果与 LLM 判断；转换失败已保留。');
+  }
+  function generate() {
+    const item = campaign();
+    if (busy()) return;
+    if (!item.request.trim()) { state.error = '请填写本次验证需求。'; state.errorField = 'request'; render(); root.querySelector('[data-field="request"]').focus(); return; }
+    if (!item.rules.length) { state.error = '请至少选择一个泛化规则。'; state.errorField = 'rules'; render(); root.querySelector('[data-rule]').focus(); return; }
+    if (item.mode === 'unchanged' && !item.reference) { state.error = '原样验证需要参考 ONNX。请先选择文件或载入示例模型。'; state.errorField = 'reference'; render(); root.querySelector('[data-field="reference-file"]').focus(); return; }
+    const id = item.batches.length + 1;
+    const count = item.mode === 'unchanged' ? 1 : item.count;
+    item.batches.push({id, request: item.request, coverage: item.mode === 'unchanged' ? '原样验证参考 ONNX，不生成新的泛化结构；保留全部历史结果。' : id === 1 ? '模拟规划：基础结构与所选规则下的测试点。未证明覆盖完整。' : `模拟覆盖增量：补充 ${count} 个形状边界测试点；已覆盖的 Conv+Relu 基线跳过，不重复生成。保留前 ${id - 1} 批全部 task 和失败；其他参数与结构仍待探索。`,
+      tasks: Array.from({length: count}, (_, index) => makeTask(index, id, item.mode, item.secondTool))});
+    state.error = ''; state.errorField = ''; state.selectedTask = null; state.view = 'plan'; render();
+    if (!item.planOnly) runAll();
+    else say(`第 ${id} 批已生成 ${count} 个待运行计划（模拟），尚未生成模型或执行工具。`);
+  }
+  root.addEventListener('input', event => {
+    const field = event.target.dataset.field;
+    if (field === 'createTitle') state.createTitle = event.target.value;
+    if (field === 'request') campaign().request = event.target.value;
+  });
+  root.addEventListener('change', event => {
+    const item = campaign();
+    const field = event.target.dataset.field;
+    if (event.target.dataset.rule) {
+      const rule = event.target.dataset.rule;
+      item.rules = event.target.checked ? [...new Set([...item.rules, rule])] : item.rules.filter(value => value !== rule);
+    }
+    if (field === 'planOnly' || field === 'secondTool') item[field] = event.target.checked;
+    if (field === 'count') item.count = Number(event.target.value);
+    if (field === 'mode') { item.mode = event.target.value; render(); }
+    if (field === 'reference-file') { item.reference = event.target.files[0]?.name || ''; render(); say('只记录了本地文件名，未上传或解析模型。'); }
+  });
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button[data-action]');
+    if (!button || button.disabled) return;
+    const action = button.dataset.action;
+    state.error = ''; state.errorField = '';
+    if (action === 'reset') { epoch += 1; state = JSON.parse(JSON.stringify(initial)); render(); rememberPreference(); say('演示已重置；所有内容均为模拟，未调用真实服务。'); return; }
+    if (action === 'new-theme') { state.creating = true; state.createTitle = ''; render(); }
+    if (action === 'cancel-create') { state.creating = false; render(); }
+    if (action === 'create') {
+      if (!state.createTitle.trim()) { state.error = '请填写验证主题名称。'; render(); root.querySelector('[data-field="createTitle"]').focus(); return; }
+      const id = `C-${String(state.campaigns.length + 1).padStart(2, '0')}`;
+      state.campaigns.push({id, title: state.createTitle.trim(), batches: [], reference: '', mode: 'reference', request: '', count: 3, rules: ['baseline'], planOnly: false, secondTool: false});
+      state.active = id; state.creating = false; state.view = 'request'; render(); say('主题已创建。后续多个生成批次都将保留在此主题中。');
+    }
+    if (action === 'select-theme') { state.active = button.dataset.id; state.creating = false; state.selectedTask = null; state.view = 'results'; render(); }
+    if (action === 'view') { state.view = button.dataset.view; state.selectedTask = null; render(); }
+    if (action === 'sample-model') { campaign().reference = 'conv-seed.onnx（模拟）'; render(); say('已载入示例模型名称，仅用于探索两种参考语义。'); }
+    if (action === 'generate') generate();
+    if (action === 'run-all') runAll();
+    if (action === 'detail') { state.selectedTask = button.dataset.task; state.view = 'detail'; render(); }
+    if (action === 'back-results') { state.view = 'results'; render(); }
+    if (action === 'suggest') { campaign().request = '在原有 Conv+Relu 基础上补充小尺寸边界，保留之前转换失败的用例。'; campaign().rules = ['shape']; campaign().count = 1; state.view = 'append'; render(); }
+    if (!state.error && ['create', 'select-theme', 'view', 'generate', 'run-all', 'detail', 'back-results', 'suggest'].includes(action)) rememberPreference();
+  });
+  root.addEventListener('keydown', event => {
+    if (!event.target.matches('[role="tab"]') || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    const index = tabs.indexOf(event.target);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    event.preventDefault(); tabs[next].click(); root.querySelector(`#${tabs[next].id}`)?.focus();
+  });
+  // Restore compatible UI preferences only; loading/state events never write back.
+  applyPreference(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals', event => {
+    const next = event.detail?.globals?.widgetState;
+    if (!next) return;
+    applyPreference(next); render();
+  });
+  render();
+})();
+</script>

@@ -41,6 +41,11 @@ def test_plan_only_then_execute_uses_config_snapshot(tmp_path, monkeypatch):
         drain(service)
         assert calls["generate"] == 0 and calls["tool"] == 0
         assert service.get(p["id"])["tasks"][0]["status"] == "planned"
+        task_id = service.get(p["id"])["tasks"][0]["id"]
+        campaign_root = tmp_path / "projects" / p["id"]
+        assert (campaign_root / "cases" / f"{task_id}.json").is_file()
+        assert len(list((campaign_root / "batches").glob("*/test-design.json"))) == 1
+        assert not list(campaign_root.rglob("*.onnx"))
         changed = service.config()
         changed["tools"][0]["threshold"] = .5
         service.store.write("settings.json", changed)

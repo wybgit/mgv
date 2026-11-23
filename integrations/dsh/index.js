@@ -1,12 +1,14 @@
 /** DSH host integration. Domain state and validation remain in the Python service. */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import z from '@deepseek-ai/schemastery';
+import {mountWorkbench} from './proxy.js';
 
 export const name = 'mgv-model-harness';
-export const inject = ['tools'];
+export const inject = ['tools', 'webServer', 'connection'];
 export const Config = z.object({ endpoint: z.string().default('http://127.0.0.1:8600') });
 
 export function apply(ctx, config) {
+  mountWorkbench(ctx, config.endpoint);
   async function request(path, method, body, signal) {
     const response = await fetch(new URL(path, config.endpoint), {
       method, signal,

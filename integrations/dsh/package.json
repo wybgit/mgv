@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "main": "index.js",
-  "dsh": {"bundle": "./cordis.patch.yml"},
+  "exports": {".": "./index.js", "./client": "./client.js"},
+  "dsh": {"bundle": "./cordis.patch.yml", "client": {"platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]}},
   "engines": {"node": ">=24.9.0"},
   "dependencies": {
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
