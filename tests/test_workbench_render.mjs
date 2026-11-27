@@ -24,7 +24,7 @@ vm.createContext(focusContext);
 vm.runInContext(source.slice(source.indexOf('function restoreFocus(){')),focusContext);
 focusContext.restoreFocus();assert.equal(restored,'evidence');
 // An identical-looking path in another campaign must not receive old focus.
-focusContext.selected='campaignB';focusContext.restoreFocus();assert.equal(restored,'openGenerate');
+focusContext.selected='campaignB';focusContext.restoreFocus();assert.equal(restored,'generate');
 // The same element remains the first choice when no polling render replaced it.
 focusContext.selected='campaignA';focusContext.focusReturn={isConnected:true,focus(){restored='original';}};
 focusContext.restoreFocus();assert.equal(restored,'original');
@@ -33,4 +33,6 @@ vm.createContext(evidenceContext);
 vm.runInContext(source.slice(source.indexOf('function analysisHtml('),source.indexOf('function rememberView(')),evidenceContext);
 const evidenceMarkup=evidenceContext.analysisHtml({id:'taskA',analysis:{evidence:[{file:'atc.log',line:28}]}});
 assert.match(evidenceMarkup,/data-focus-key="evidence-taskA-atc\.log-28"/);
+const degraded=evidenceContext.analysisHtml({id:'taskA',analysis:{source:'deterministic',analysis_error:'invalid_json: response is incomplete',confidence:0,bug_assessment:'inconclusive'}});
+assert.match(degraded,/LLM 分析未完成/);assert.match(degraded,/invalid_json/);assert.doesNotMatch(degraded,/模型自评/);
 console.log('Preview focus survives polling and is isolated by campaign');

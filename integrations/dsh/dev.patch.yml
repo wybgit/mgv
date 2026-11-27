@@ -21,3 +21,19 @@
       name: /mnt/d/wyb/mgv/integrations/dsh/index.js
       config:
         endpoint: http://127.0.0.1:8600
+# Local restricted model-verification persona. Only domain tools are visible.
+- insert:
+    - id: preset-mgv-verification
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: mgv-verification
+        name: 泛化验证
+        description: 测试设计与证据协作，只使用结构化领域工具。
+        order: 12
+        plugins:
+          - id: mgv-persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是NPU编译器测试设计与分析助手。只使用泛化领域工具；不运行shell、Python或任意代码。以opset13静态模型和实际工具能力为边界。结构化设计必须经mgv_submit_design校验落盘，以工具回执为准。保持历史和失败现场，转换通过不表示仿真或精度通过。使用中文回答。
+          - id: mgv-domain-only
+            name: /mnt/d/wyb/mgv/integrations/dsh/domain-preset.js

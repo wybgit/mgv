@@ -39,10 +39,14 @@ def llm(config, system, payload, folder, tag):
     folder = Path(folder)
     root = next((p for p in [folder, *folder.parents] if (p / "project.json").is_file()), None)
     call_id = uid()
-    role = {"plan": "Planner", "generate": "Generator", "intent-review": "Reviewer", "analysis": "Analyst", "coverage-analysis": "CoverageAnalyst"}.get(tag, tag)
+    role = {"plan": "Planner", "design": "Designer", "cases": "CaseDesigner", "generate": "Generator", "intent-review": "Reviewer", "analysis": "Analyst", "coverage-analysis": "CoverageAnalyst"}.get(tag, tag)
     relative = folder.relative_to(root).parts if root else ()
     record = {"schema_version": "1.0", "call_id": call_id, "role": role, "tag": tag, "status": "running", "started_at": now(), "finished_at": None, "model": config["llm"]["model"], "streaming": False, "reasoning_available": False, "reasoning_summary": None, "output": None, "batch_id": relative[1] if len(relative) > 1 and relative[0] == "batches" else None, "task_id": relative[1] if len(relative) > 1 and relative[0] == "tasks" else None}
     record["campaign_id"] = root.name if root else None
+    record["provider_source"] = "worker"
+    asset_file = folder / "template.json"
+    if asset_file.is_file():
+        record["template"] = json.loads(asset_file.read_text(encoding="utf-8"))
     def save():
         if root:
             from .storage import Store
@@ -52,16 +56,25 @@ def llm(config, system, payload, folder, tag):
                 serialized = serialized.replace(secret, "[REDACTED]")
             Store(root).write(f"calls/{call_id}.json", json.loads(serialized))
     save()
+    from .llm_stream import append_event
+    def event(kind, **values):
+        if values.get("streaming"):
+            record["streaming"] = True
+        if root:
+            append_event(root, {"type": kind, "call_id": call_id, "role": role, "task_id": record["task_id"], "at": now(), **values})
+    event("call_started")
+    config = copy.deepcopy(config)
+    config["_stream_event"] = event
     try:
         result = _llm(config, system, payload, folder, tag)
         record.update(status="completed", output=clean(result))
         metadata = folder / f"{tag}-metadata.json"
         if metadata.exists():
             details = json.loads(metadata.read_text(encoding="utf-8"))
-            record.update(model=details.get("model") or record["model"], reasoning_available=bool(details.get("reasoning_summary")), reasoning_summary=details.get("reasoning_summary"))
+            record.update(model=details.get("model") or record["model"], reasoning_available=bool(details.get("reasoning_summary")), reasoning_summary=details.get("reasoning_summary"), finish_reason=details.get("finish_reason"), usage=details.get("usage"), streaming=details.get("streaming", record["streaming"]))
         return result
     except Exception as exc:
-        record.update(status="failed", error=redact(str(exc)))
+        record.update(status="failed", error=redact(str(exc)), error_code=getattr(exc,"code","transport_error" if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)) else "response_error"))
         raise
     finally:
         for kind, filename in (("request_file", f"{tag}-request.json"), ("response_file", f"{tag}-response.txt")):
@@ -71,8 +84,13 @@ def llm(config, system, payload, folder, tag):
         response_file = folder / f"{tag}-response.txt"
         if record["output"] is None and response_file.is_file():
             record["output"] = response_file.read_text(encoding="utf-8")
+        partial_file = folder / f"{tag}-partial.txt"
+        if record["status"] == "failed" and partial_file.is_file():
+            record["partial_output"] = partial_file.read_text(encoding="utf-8")
+            record["partial_file"] = partial_file.relative_to(root).as_posix() if root else None
         record["finished_at"] = now()
         save()
+        event("call_finished", status=record["status"])
 
 
 def _llm(config, system, payload, folder, tag):
@@ -90,7 +108,7 @@ def _llm(config, system, payload, folder, tag):
     (folder / f"{tag}-request.json").write_text(json.dumps(messages, ensure_ascii=False, indent=2), encoding="utf-8")
     protocol = c.get("protocol", "openai-completions")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
-    stage_limits = {"plan": 2048, "intent-review": 1024, "analysis": 2048}
+    stage_limits = {"plan": 8192, "design": 8192, "cases": 16384, "intent-review": 2048, "analysis": 4096}
     payload = {"model": c["model"], "temperature": c["temperature"], "messages": messages, "max_tokens": min(c.get("max_tokens", 4096), stage_limits.get(tag, 4096))}
     if "thinking_mode" in c and "intern-ai.org.cn" in c["base_url"]:
         payload["thinking_mode"] = c["thinking_mode"]
@@ -99,29 +117,80 @@ def _llm(config, system, payload, folder, tag):
         payload.update(system=system, messages=messages[1:])
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         endpoint = c["base_url"].rstrip("/") + "/messages"
+    payload["stream"] = c.get("stream", True)
     req = urllib.request.Request(endpoint, data=json.dumps(payload).encode(), headers=headers)
-    with urllib.request.urlopen(req, timeout=c["timeout"]) as response:
-        body = json.load(response)
-    message = body.get("choices", [{}])[0].get("message", {})
-    reasoning = message.get("reasoning_summary") or message.get("reasoning_content")
-    (folder / f"{tag}-metadata.json").write_text(safe(json.dumps({"model": body.get("model"), "usage": body.get("usage"), "finish_reason": body.get("choices", [{}])[0].get("finish_reason"), "reasoning_summary": reasoning}, ensure_ascii=False, indent=2)), encoding="utf-8")
-    raw = body["choices"][0]["message"]["content"] if protocol == "openai-completions" else "\n".join(x["text"] for x in body["content"] if x["type"] == "text")
+    from .llm_stream import decode_sse, ProviderOutputError
+    partial = []
+    pending = {"output_delta": "", "reasoning_summary_delta": ""}
+    hold = max(160, len(key) + 4)
+    def emit(kind, text):
+        # Retain a suffix so a credential split across chunks is redacted whole.
+        if kind == "output_delta":
+            partial.append(text)
+        (folder / f"{tag}-partial.txt").write_text(safe("".join(partial)), encoding="utf-8")
+        pending[kind] += text
+        callback = config.get("_stream_event")
+        if callback and len(pending[kind]) > hold:
+            cut = len(pending[kind]) - hold
+            if key:
+                start = pending[kind].find(key)
+                if start >= 0 and start < cut < start + len(key):
+                    cut = start
+            if cut:
+                callback(kind, delta=safe(pending[kind][:cut]), streaming=True)
+                pending[kind] = pending[kind][cut:]
+    try:
+        with urllib.request.urlopen(req, timeout=c["timeout"]) as response:
+            content_type = response.headers.get("Content-Type", "")
+            if payload["stream"] and "text/event-stream" in content_type:
+                raw, metadata = decode_sse(response, protocol, emit)
+                for kind, text in pending.items():
+                    if text and config.get("_stream_event"):
+                        config["_stream_event"](kind, delta=safe(text), streaming=True)
+                metadata["streaming"] = True
+                body = None
+            else:
+                body = json.load(response)
+    except ProviderOutputError as exc:
+        (folder / f"{tag}-metadata.json").write_text(json.dumps({"finish_reason":None,"error_code":exc.code,"streaming":True}), encoding="utf-8")
+        raise
+    if body is None:
+        reasoning = metadata.get("reasoning_summary")
+    else:
+        message = body.get("choices", [{}])[0].get("message", {})
+        reasoning = message.get("reasoning_summary")
+        metadata = {"model": body.get("model"), "usage": body.get("usage"), "finish_reason": body.get("choices", [{}])[0].get("finish_reason") if protocol == "openai-completions" else body.get("stop_reason"), "reasoning_summary": reasoning, "streaming": False}
+        raw = body["choices"][0]["message"]["content"] if protocol == "openai-completions" else "\n".join(x["text"] for x in body["content"] if x["type"] == "text")
+    (folder / f"{tag}-metadata.json").write_text(safe(json.dumps(metadata, ensure_ascii=False, indent=2)), encoding="utf-8")
     raw = safe(raw)
     (folder / f"{tag}-response.txt").write_text(raw, encoding="utf-8")
+    if metadata.get("finish_reason") in ("length", "max_tokens"):
+        failure = ProviderOutputError("response_truncated", "输出预算不足，需要续生成；未提交结构化产物")
+        failure.partial = raw
+        raise failure
     if raw.strip().startswith("```"):
         raw = "\n".join(raw.strip().splitlines()[1:-1])
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise ProviderOutputError("invalid_json", "模型响应不是完整JSON") from exc
 
 
 class Service:
     def __init__(self, store):
         self.store = store
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="harness")
+        from .workflow import Workflow
+        self.workflow = Workflow(self)
         if store.read("settings.json") is None:
             store.write("settings.json", DEFAULTS)
         for path in store.root.glob("projects/*/project.json"):
             p = store.read(str(path.relative_to(store.root)))
             changed = False
+            for operation in p.get("operations", []):
+                if operation["status"] in ("queued", "running"):
+                    operation.update(status="interrupted", finished_at=now())
+                    changed = True
             if p.get("report_busy"):
                 p["report_busy"] = False
                 changed = True
@@ -151,7 +220,7 @@ class Service:
         return self.store.read("settings.json")
 
     def create(self, title):
-        p = {"id": uid(), "title": title, "created_at": now(), "batches": [], "tasks": [], "reference": None}
+        p = {"schema_version": "2.0", "id": uid(), "title": title, "created_at": now(), "batches": [], "tasks": [], "reference": None, "requirements": [], "designs": [], "operations": [], "bindings": {}}
         self.store.write(f"projects/{p['id']}/project.json", p)
         return p
 
@@ -189,69 +258,10 @@ class Service:
         finally:
             self.store.update(pid, lambda p: p.update(report_busy=False))
 
-    def generate(self, pid, text, rules, limit, plan_only, unchanged=False):
-        config = self.config()
-        if config["mode"] == "llm" and (not config["llm"]["base_url"] or not config["llm"]["model"]):
-            raise ValueError("请先配置 LLM Base URL 和模型")
-        if unchanged and not self.get(pid)["reference"]:
-            raise ValueError("无改动验证需要先上传模型")
-        public = copy.deepcopy(config)
-        public["llm"].pop("api_key", None)
-        batch = {"id": uid(), "request": text, "rules": rules, "limit": limit, "plan_only": plan_only, "unchanged": unchanged, "status": "queued", "created_at": now(), "config": public}
-        with self.store.lock:
-            p = self.get(pid)
-            if self.busy(pid):
-                raise ValueError("此任务仍有生成或执行工作，请完成后追加")
-            # Snapshot the reference for this generation batch.
-            batch["reference"] = copy.deepcopy(p["reference"])
-            self.store.update(pid, lambda p: p["batches"].append(batch))
-        self.pool.submit(self.plan, pid, batch, config)
-        return batch
-
-    def plan(self, pid, batch, config):
-        bid = batch["id"]
-        folder = self.store.root / "projects" / pid / "batches" / bid
-        folder.mkdir(parents=True, exist_ok=True)
-        def update(**values):
-            self.store.update(pid, lambda p: next(b for b in p["batches"] if b["id"] == bid).update(values))
-        try:
-            update(status="planning")
-            p = self.get(pid)
-            if batch["unchanged"]:
-                answer = {"tasks": [{"title": "上传模型无改动验证", "intent": batch["request"], "spec": batch["request"], "rule": "baseline"}], "coverage": "原样执行上传模型，不生成替代模型"}
-            elif config["mode"] == "demo":
-                answer = {"tasks": [{"title": "演示 · " + rule, "intent": "内置 Relu 演示，不解析自然语言", "spec": "demo:" + rule, "rule": rule} for rule in batch["rules"]][:batch["limit"]], "coverage": "仅固定演示规则，不代表用户需求覆盖"}
-            else:
-                answer = llm(config, '你是编译器测试设计者。仅返回 JSON {"tasks":[{"title":"","intent":"","spec":"完整独立模型规格，含形状、算子参数和连接、测试输入范围","rule":"规则id"}],"coverage":"新增覆盖和仍缺少的覆盖说明"}。结合新需求、参考模型、已有task和结果补齐测试点，避免重复。不得声称有限测试可证明全面覆盖。严格遵守execution_capabilities：ATC-only只验证转换，不得把转换说成已验证推理、仿真或精度。最多 limit 项；明确枚举超过 limit 时拒绝截断：返回 tasks:[] 并在 coverage 解释。一个 task 一个模型，只验证一次。已有失败不通过改图抹除。', {"request": batch["request"], "limit": batch["limit"], "execution_capabilities": [{"tool": t["id"], "kind": t["kind"], "convert": t["kind"] == "docker_atc", "simulate": False, "npu_accuracy": False} for t in config["tools"] if t["enabled"]], "rules": [r for r in RULES if r["id"] in batch["rules"]], "reference": batch["reference"], "existing": [{"title": t["title"], "spec": t["spec"], "status": t["status"], "results": t.get("results", [])} for t in p["tasks"]]}, folder, "plan")
-            tasks = answer["tasks"]
-            if not isinstance(tasks, list) or len(tasks) > batch["limit"]:
-                raise ValueError("规划数量不符合限制")
-            known = {t["fingerprint"] for t in p["tasks"]}
-            added, duplicates = [], 0
-            for item in tasks:
-                if any(not isinstance(item.get(k), str) or not item[k].strip() for k in ("title", "intent", "spec", "rule")):
-                    raise ValueError("规划缺少有效 title/intent/spec/rule")
-                key = digest({"spec": item["spec"].strip(), "reference": batch["reference"]["sha256"] if batch["reference"] else None, "unchanged": batch["unchanged"]})
-                if key in known:
-                    duplicates += 1
-                    continue
-                known.add(key)
-                added.append({**item, "id": uid(), "batch_id": bid, "fingerprint": key, "status": "planned", "created_at": now(), "results": [], "attempts": []})
-            self.store.update(pid, lambda p: p["tasks"].extend(added))
-            self.store.write(f"projects/{pid}/batches/{bid}/test-design.json", {"schema_version": "1.0", "batch": batch, "plan": answer, "task_ids": [task["id"] for task in added], "duplicates": duplicates})
-            for task in added:
-                self.store.write(f"projects/{pid}/cases/{task['id']}.json", {"schema_version": "1.0", "campaign_id": pid, "task_id": task["id"], "batch_id": bid, "title": task["title"], "intent": task["intent"], "spec": task["spec"], "rule": task["rule"], "created_at": task["created_at"]})
-            update(status="planned" if batch["plan_only"] else "completed", coverage=answer.get("coverage", ""), added=len(added), duplicates=duplicates)
-            if not batch["plan_only"]:
-                for task in added:
-                    self.task_update(pid, task["id"], status="queued")
-                for task in added:
-                    self.execute(pid, task["id"], config)
-                if not added:
-                    self.make_report(pid, config)
-        except Exception as exc:
-            (folder / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
-            update(status="failed", error=str(exc))
+    def generate(self, pid, text, rules, limit=None, plan_only=False, unchanged=False):
+        """Compatibility command: limit is ignored; design determines case count."""
+        return self.workflow.submit(pid, {"action": "design", "request_id": uid(), "request": text,
+            "rules": rules, "mode": "cases" if plan_only else "auto", "unchanged": unchanged})
 
     def start(self, pid):
         with self.store.lock:
@@ -269,18 +279,24 @@ class Service:
                 self.pool.submit(self.execute, pid, task["id"], config)
         return len(tasks)
 
-    def execute(self, pid, tid, config):
+    def execute(self, pid, tid, config, action="auto"):
         p = self.get(pid)
         task = next(t for t in p["tasks"] if t["id"] == tid)
         batch = next(b for b in p["batches"] if b["id"] == task["batch_id"])
         folder = self.store.root / "projects" / pid / "tasks" / tid
         folder.mkdir(parents=True, exist_ok=True)
-        self.task_update(pid, tid, status="running", stage="generation", started_at=now())
+        self.task_update(pid, tid, status="running", stage="generation" if action != "execute" else "execution", started_at=now())
+        model_only = action == "model"
         try:
             error = None
             ir = None
             model = None
-            for attempt in range(config["repairs"] + 1):
+            previous_ir = None
+            if action == "execute":
+                model = self.store.root / "projects" / pid / task["model"]
+                ir_file = model.parent / "ir.json"
+                ir = json.loads(ir_file.read_text(encoding="utf-8")) if ir_file.exists() else None
+            for attempt in ([] if action == "execute" else range(config["repairs"] + 1)):
                 work = folder / f"attempt-{attempt}"
                 work.mkdir(exist_ok=True)
                 try:
@@ -288,10 +304,14 @@ class Service:
                         shutil.copyfile(self.store.root / "projects" / pid / batch["reference"]["file"], work / "model.onnx")
                         summary(work / "model.onnx")
                     else:
-                        import re
-                        intent_text = task["spec"] + " " + task["title"]
-                        relevant = [s for s in operator_catalog() if re.search(r"(?<![A-Za-z])" + re.escape(s["name"]) + r"(?![A-Za-z])", intent_text, re.IGNORECASE)][:16]
-                        ir = demo_ir(task["rule"]) if config["mode"] == "demo" else llm(config, "生成符合用户测试意图的静态 ONNX IR。" + IR_GUIDE, {"task": task, "operator_schemas": relevant, "reference": batch["reference"], "previous_error": error, "instruction": "修复仅限模型自身问题，必须保持原测试目标。"}, work, "generate")
+                        from .prompt_registry import template, operator_names, shape_feedback
+                        names = operator_names(task)
+                        relevant = operator_catalog(names) if names else []
+                        req = next((r for r in p.get("requirements", []) if r.get("batch_id") == batch["id"]), {})
+                        system, asset = template("model", req.get("template_overrides", {}).get("model"))
+                        self.store.write(str((work / "template.json").relative_to(self.store.root)), asset)
+                        ir = demo_ir(task["rule"]) if config["mode"] == "demo" else llm(config, system + "\n" + IR_GUIDE, {"task": task, "operator_schemas": relevant, "reference": batch["reference"], "previous_ir": previous_ir, "previous_error": error, "shape_feedback": shape_feedback(previous_ir), "instruction": "修复仅限模型自身问题，必须保持原测试目标。"}, work, "generate")
+                        previous_ir = copy.deepcopy(ir)
                         (work / "ir.json").write_text(json.dumps(ir, ensure_ascii=False, indent=2), encoding="utf-8")
                         build(ir, work / "model.onnx")
                         if config["mode"] == "llm":
@@ -306,13 +326,23 @@ class Service:
                 except Exception as exc:
                     error = str(exc)
                     (work / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
-                    self.store.update(pid, lambda p: next(t for t in p["tasks"] if t["id"] == tid)["attempts"].append({"attempt": attempt, "status": "invalid", "error": error}))
+                    code = getattr(exc, "code", "shape_error" if "ShapeInferenceError" in error else "intent_mismatch" if "意图审查" in error else "invalid_dsl")
+                    status = "provider_failed" if code in ("stream_interrupted", "provider_error", "protocol_error", "response_truncated") else "invalid"
+                    self.store.update(pid, lambda p: next(t for t in p["tasks"] if t["id"] == tid)["attempts"].append({"attempt": attempt, "status": status, "error": error, "error_code": code}))
+                    if code in ("stream_interrupted", "provider_error", "protocol_error", "response_truncated"):
+                        raise
                     if batch["unchanged"]:
                         break
             if model is None:
                 self.task_update(pid, tid, status="invalid_model", error=error, stage="finished", finished_at=now())
                 return
             self.task_update(pid, tid, model=str(model.relative_to(self.store.root / "projects" / pid)))
+            if action != "execute":
+                version = {"id": uid(), "version": len(task.get("model_versions", []))+1, "file": str(model.relative_to(self.store.root / "projects" / pid)), "sha256": hashlib.sha256(model.read_bytes()).hexdigest(), "created_at": now(), "task_version": task.get("version", 1)}
+                self.store.update(pid, lambda p: next(t for t in p["tasks"] if t["id"] == tid).setdefault("model_versions", []).append(version))
+            if model_only:
+                self.task_update(pid, tid, status="model_ready", stage="model_ready", finished_at=now())
+                return
             context = {"folder": model.parent, "model": model, "ir": ir, "expected": {}, "tool_results": []}
             def validate(ctx):
                 import onnx
@@ -343,19 +373,22 @@ class Service:
             stage_results = Pipeline(stages).run(context, lambda result: self.task_update(pid, tid, stage_results=result))
             failed = next((r for r in stage_results if r["stage"] in ("onnx_check", "inputs") and r["status"] == "failed"), None)
             self.task_update(pid, tid, status="execution_error" if failed else "completed", stage="finished", finished_at=now())
+            run = {"id": uid(), "version": len(task.get("runs", []))+1, "task_version": task.get("version", 1), "model": str(model.relative_to(self.store.root / "projects" / pid)), "config": copy.deepcopy(batch["config"]), "results": copy.deepcopy(context["tool_results"]), "stage_results": copy.deepcopy(stage_results), "created_at": now()}
+            self.store.write(f"projects/{pid}/tasks/{tid}/runs/{run['id']}.json", run)
+            self.store.update(pid, lambda p: next(t for t in p["tasks"] if t["id"] == tid).setdefault("runs", []).append(run))
         except Exception as exc:
             (folder / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
             self.task_update(pid, tid, status="execution_error", error=str(exc), stage="finished", finished_at=now())
         finally:
+            if action != "auto":
+                return
             # All terminal paths, including invalid model and environment failures, are analyzed.
             from .analysis import analyze
             current = next(t for t in self.get(pid)["tasks"] if t["id"] == tid)
             terminal_status = current["status"]
             self.task_update(pid, tid, status="running", stage="analysis")
             try:
-                analysis = analyze(config, current, folder, llm)
-                self.store.write(str((folder / "analysis.json").relative_to(self.store.root)), analysis)
-                self.task_update(pid, tid, analysis=analysis)
+                self.workflow.analyze(pid, tid, config)
             except Exception as exc:
                 self.task_update(pid, tid, analysis={"source": "fallback", "bug_assessment": "inconclusive", "error": str(exc)})
             finally:
@@ -364,5 +397,5 @@ class Service:
                     last = not any(t["status"] in ("queued", "running") for t in self.get(pid)["tasks"])
                     if last:
                         self.store.update(pid, lambda p: p.update(report_busy=True))
-                if last:
+                if last and action == "auto":
                     self.make_report(pid, config)

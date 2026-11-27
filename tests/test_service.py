@@ -7,7 +7,10 @@ def setup_service(tmp_path, monkeypatch, planned=None):
     calls = {"generate": 0, "tool": 0}
     specs = planned or [{"title": "Relu", "intent": "validate relu", "spec": "Relu [1,3,8,8]", "rule": "baseline"}]
     def fake_llm(config, system, payload, folder, tag):
-        if tag == "plan": return {"tasks": specs, "coverage": "one point"}
+        if tag == "design":
+            return {"objective":"test", "scope":[], "constraints":[], "coverage_dimensions":[], "test_points":[{"point_id":"p1","intent":"test","variation":"shape","rationale":"test","expected_evidence":["log"]}],"exclusions":[],"open_questions":[],"recommended_case_count":len(specs),"count_rationale":"one per spec","complete":True}
+        if tag == "cases":
+            return {"complete":True,"cases":[{**s,"point_ids":["p1"],"operators":["Relu"],"model_spec":{"opset":13,"nodes":[{"op_type":"Relu"}],"inputs":[{"name":"x","shape":[1,3,8,8],"dtype":"float32"}],"outputs":[{"name":"y","shape":[1,3,8,8],"dtype":"float32"}]},"preconditions":[],"input_strategy":"seed","expected_checks":[],"bug_signals":[],"limitations":[]} for s in specs]}
         if tag == "generate":
             calls["generate"] += 1
             return demo_ir("baseline")
@@ -44,7 +47,7 @@ def test_plan_only_then_execute_uses_config_snapshot(tmp_path, monkeypatch):
         task_id = service.get(p["id"])["tasks"][0]["id"]
         campaign_root = tmp_path / "projects" / p["id"]
         assert (campaign_root / "cases" / f"{task_id}.json").is_file()
-        assert len(list((campaign_root / "batches").glob("*/test-design.json"))) == 1
+        assert len(list((campaign_root / "designs").glob("*.json"))) == 1
         assert not list(campaign_root.rglob("*.onnx"))
         changed = service.config()
         changed["tools"][0]["threshold"] = .5

@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {nativeDesignPrompt} from '../integrations/dsh/native-template.js';
+import {createSessionBridge,DESIGN_SCHEMA} from '../integrations/dsh/session-bridge.js';
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+const campaignId='a'.repeat(32),requirement={id:'b'.repeat(32),request:'静态Relu；原样保留 {{campaign_id}} 字样'};
+const first=nativeDesignPrompt({campaignId,requirement,dispatchRequestId:'dispatch-01',schema:DESIGN_SCHEMA});
+const second=nativeDesignPrompt({campaignId,requirement:{...requirement,request:'不同需求'},dispatchRequestId:'dispatch-02',schema:DESIGN_SCHEMA});
+assert.match(first.text,/recommended_case_count大于0时no_additional_cases必须为false或省略/);
+assert.match(first.text,/张量形状是维度，不是输入样本值/);
+assert.equal(first.template.template_id,'mgv.native-design');assert.equal(first.template.version,'1.0');
+assert.equal(first.template.sha256,second.template.sha256,'runtime inputs do not alter template identity');
+assert.notEqual(first.prompt_sha256,second.prompt_sha256,'actual prompt identity includes runtime inputs');
+assert.equal(first.prompt_sha256,sha256(first.text));assert.match(first.text,/原样保留 \{\{campaign_id\}\} 字样/,'inserted user content is never interpolated again');
+assert.notEqual(first.template.sha256,nativeDesignPrompt({campaignId,requirement,dispatchRequestId:'dispatch-01',schema:{type:'object'}}).template.sha256,'schema changes alter template identity');
+const asset=JSON.parse(await readFile(new URL('../integrations/dsh/native-design-template.json',import.meta.url),'utf8'));
+assert.equal(first.template.sha256,sha256(JSON.stringify({asset,schema:DESIGN_SCHEMA})));
+const root=await mkdtemp(join(tmpdir(),'mgv-native-template-'));
+let prompt,submitted,promptCount=0;
+const workspace={id:'workspace-trace',sessionIds:[]};
+const ctx={workspaceRegistry:{get:()=>workspace,create:async()=>workspace,archivedSessionIds:[]},sessionPersistence:{stat:async()=>({})},sessionController:{create:async()=>{workspace.sessionIds.push('session-trace');return {sessionId:'session-trace'};},prompt:async value=>{prompt=value;promptCount++;if(value.requestId==='dispatch-unknown')throw Error('admission unavailable');return {accepted:true};}}};
+const request=async(path,method,body)=>{
+ if(path.endsWith('/workflow'))return {data:{requirements:[requirement]}};
+ if(path.endsWith('/workflow/actions')){submitted=body;return {data:{status:'completed',result:{design_id:'saved'}}};}
+ return {data:{id:campaignId,title:'trace'}};
+};
+try{
+ const bridge=createSessionBridge(ctx,request,root);
+ await bridge.dispatch({project_id:campaignId,action:'design',requirement_id:requirement.id,request_id:'dispatch-01'});
+ const stored=JSON.parse(await readFile(join(root,campaignId,'binding.json'),'utf8'));
+ assert.deepEqual(stored.dispatches['dispatch-01'].template,first.template);
+ assert.equal(stored.dispatches['dispatch-01'].prompt_sha256,sha256(prompt.content[0].text));
+ const recreated=createSessionBridge(ctx,request,root);
+ await recreated.dispatch({project_id:campaignId,action:'design',requirement_id:requirement.id,request_id:'dispatch-01'});
+ assert.equal(promptCount,1,'metadata survives restart without redispatching');
+ const args={project_id:campaignId,requirement_id:requirement.id,request_id:'submit-01',content:{objective:'Relu'}};
+ await recreated.submitDesign({...args,dispatch_request_id:'dispatch-01'},{agent:{id:'session-trace'}});
+ assert.deepEqual(submitted.source.template,first.template);
+ assert.equal(submitted.source.prompt_sha256,first.prompt_sha256);assert.equal(submitted.source.dispatch_request_id,'dispatch-01');
+ assert.equal(submitted.source.template_tracking,'dispatch_reference');
+ await recreated.submitDesign({...args,request_id:'manual-01'},{agent:{id:'session-trace'}});
+ assert.equal(submitted.source.template_tracking,'untracked');assert.equal(submitted.source.template,undefined,'manual submit sharing requirement must not inherit template metadata');
+ await assert.rejects(()=>recreated.submitDesign({...args,dispatch_request_id:'unknown-01'},{agent:{id:'session-trace'}}),/模板派发引用/);
+ await assert.rejects(()=>recreated.submitDesign({...args,requirement_id:'c'.repeat(32),dispatch_request_id:'dispatch-01'},{agent:{id:'session-trace'}}),/模板派发引用/);
+ await assert.rejects(()=>recreated.submitDesign({...args,dispatch_request_id:'../escape'},{agent:{id:'session-trace'}}),/无效/);
+ await assert.rejects(()=>recreated.dispatch({project_id:campaignId,action:'design',requirement_id:requirement.id,request_id:'dispatch-unknown'}),/admission unavailable/);
+ await assert.rejects(()=>recreated.submitDesign({...args,dispatch_request_id:'dispatch-unknown'},{agent:{id:'session-trace'}}),/模板派发引用/);
+ await recreated.dispatch({project_id:campaignId,action:'discuss',requirement_id:requirement.id,request_id:'dispatch-discuss'});
+ await assert.rejects(()=>recreated.submitDesign({...args,dispatch_request_id:'dispatch-discuss'},{agent:{id:'session-trace'}}),/模板派发引用/);
+ console.log('Native template: stable asset/schema identity, exact prompt hash, persistent dispatch reference and manual non-attribution passed');
+}finally{await rm(root,{recursive:true,force:true});}

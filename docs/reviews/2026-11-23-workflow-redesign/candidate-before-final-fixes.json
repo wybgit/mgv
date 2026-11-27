@@ -1,0 +1,172 @@
+[
+  {
+    "file": "harness/evidence_refs.py",
+    "bytes": 2464,
+    "sha256": "f484792c4860ed53c319aa6a6ade56ac67640e87eb6daee651395cb85cfa8675"
+  },
+  {
+    "file": "harness/llm_stream.py",
+    "bytes": 4001,
+    "sha256": "642703552a1b798f5740557c2e445ac1e0dd41d6894704a658e80a8c7c1b879b"
+  },
+  {
+    "file": "harness/prompt_registry.py",
+    "bytes": 3056,
+    "sha256": "bcf517696a6de66747ecd074deec82e3ac397468ca049c70edf86c2bb4774af2"
+  },
+  {
+    "file": "harness/prompts/analysis.json",
+    "bytes": 378,
+    "sha256": "86167f220294a6568255477b06bdfa3478a92e98c0bdde71345dee16ed480cfe"
+  },
+  {
+    "file": "harness/prompts/cases.json",
+    "bytes": 1126,
+    "sha256": "9fd66598d52c439ac14a9d7bf3829c3249259bf809932f02fddd00f57c2f38da"
+  },
+  {
+    "file": "harness/prompts/design.json",
+    "bytes": 1400,
+    "sha256": "6e4fea356a754d09e969b55e83d2a2ebb0a73ede6682391da261b6473d3fb00b"
+  },
+  {
+    "file": "harness/prompts/model_examples.json",
+    "bytes": 4705,
+    "sha256": "a36d49500f10a63b577641a5b72b3a80d1bec988d7c14145b215fc64abecb405"
+  },
+  {
+    "file": "harness/prompts/model.json",
+    "bytes": 1263,
+    "sha256": "a927b28237c94e07d36f27341f048a60c717a628167c05e14a121a5f7fe29570"
+  },
+  {
+    "file": "harness/service.py",
+    "bytes": 24740,
+    "sha256": "25f5bba9a535319634ea18ced6d1873b27afb06d684f2f4870ed038914643bdd"
+  },
+  {
+    "file": "harness/web.py",
+    "bytes": 9117,
+    "sha256": "da87f3763858dba2df10e4f97a048ca2a01ffdd2c4fa3d68f752507f227ab7a0"
+  },
+  {
+    "file": "harness/workbench.py",
+    "bytes": 12135,
+    "sha256": "d8d8c32276abef704f882e0d47e47362b05e0fb1ab6e643e58dc5da6625b9650"
+  },
+  {
+    "file": "harness/workbench/app.js",
+    "bytes": 34720,
+    "sha256": "d538c550c20e496dd03e0e24cc2e69964cde582db7e0f10c73964103ef7c1b57"
+  },
+  {
+    "file": "harness/workbench/index.html",
+    "bytes": 8435,
+    "sha256": "d70993baedd4f63a86a5cb133f853f52d517e924386a4cc4d2aecc47de4ac0fb"
+  },
+  {
+    "file": "harness/workbench/style.css",
+    "bytes": 16024,
+    "sha256": "db5a69fb92c98c98f3e181e7d23a77299468858fac021dd9d3af0b233a433e30"
+  },
+  {
+    "file": "harness/workbench/workflow-ui.mjs",
+    "bytes": 11646,
+    "sha256": "59a61ba809c807a996ea82ec025b2b7580c3f687f338396e732519c2824f1da5"
+  },
+  {
+    "file": "harness/workflow_api.py",
+    "bytes": 2421,
+    "sha256": "75f79e30f3e1a86bad6b85a696d2863ad6c4ae72928d88f0f8e8bf052583f957"
+  },
+  {
+    "file": "harness/workflow.py",
+    "bytes": 34783,
+    "sha256": "c4f90c9a5a724b277502082ffe7427c7a65de80606e9b782f73615694e4459ab"
+  },
+  {
+    "file": "integrations/dsh/client.js",
+    "bytes": 3004,
+    "sha256": "58278ff5e4da4bb0b3b87d3caa65d7692e7763c5ed58f36dcf3c9ea5146b5675"
+  },
+  {
+    "file": "integrations/dsh/dev.patch.yml",
+    "bytes": 1566,
+    "sha256": "1c5cfbc0543aa07c5ff5c7ebe327460d0a54819baf183a56e7323c5158b19fe3"
+  },
+  {
+    "file": "integrations/dsh/domain-preset.js",
+    "bytes": 1561,
+    "sha256": "4ea18f86e1aa251e1967dc11acd93eb17c38e3efe4e60d44d0d4c7869e70e7fd"
+  },
+  {
+    "file": "integrations/dsh/index.js",
+    "bytes": 6736,
+    "sha256": "2a6c8cb5991adebabea0108426e9b63e9a7ee2476455dfc1786fc8751736d152"
+  },
+  {
+    "file": "integrations/dsh/package.json",
+    "bytes": 529,
+    "sha256": "7d23b55bc5b60e6c1232a7a318d1dc17b2f2e2ef2e0b4ce43a2e20861a636627"
+  },
+  {
+    "file": "integrations/dsh/proxy.js",
+    "bytes": 5827,
+    "sha256": "3b3874a5726b5d94a8cb5927522519f6a6053630fa70303ebcf76fdd05440994"
+  },
+  {
+    "file": "integrations/dsh/session-bridge.js",
+    "bytes": 10741,
+    "sha256": "2fc9df53c22c7292ba762963acf3d55f770d730fb51fcd8f829b24385291bf57"
+  },
+  {
+    "file": "tests/test_continuation_identity.py",
+    "bytes": 3773,
+    "sha256": "ca11e750e04f3b14fa32297d6858765c778fe1cf2c500e0ac8b1b657eb9dae72"
+  },
+  {
+    "file": "tests/test_dsh_registration.mjs",
+    "bytes": 1001,
+    "sha256": "d544f8bfc44908aa6bb6636847adee91ca201747ad6397ea1f0b2b2a3bac2327"
+  },
+  {
+    "file": "tests/test_dsh_session.mjs",
+    "bytes": 6205,
+    "sha256": "1950d330b79495c7cbf9aeeb8abaa9316e4c5120b52917cb6a67a2bfe85ec292"
+  },
+  {
+    "file": "tests/test_dsh_tool_scope.mjs",
+    "bytes": 2219,
+    "sha256": "ea11f90a9d9870f31815456fde6bb5101a05d5f8e1615f2740f7239ba0884bdd"
+  },
+  {
+    "file": "tests/test_service.py",
+    "bytes": 5081,
+    "sha256": "7a71a407e4e50b82708ae097991e3f7624b1910f7069edec21a6d0e8df9c2976"
+  },
+  {
+    "file": "tests/test_workbench_draft.mjs",
+    "bytes": 2359,
+    "sha256": "046befb9da58d410c749a6c00817ee4a7e3f536431d4f7cf5ed8d2d5212d7705"
+  },
+  {
+    "file": "tests/test_workbench_render.mjs",
+    "bytes": 2876,
+    "sha256": "5ab889d6a3d87c1ad5bfc633b4ae3b68bb864c00e45db5f3f8eba89ed17adb3b"
+  },
+  {
+    "file": "tests/test_workflow_ui.mjs",
+    "bytes": 4316,
+    "sha256": "ab3b363f306b5c614121a4d3181a0116fdf7ed066fac9b678754946e87a6ff97"
+  },
+  {
+    "file": "tests/test_workflow.py",
+    "bytes": 23418,
+    "sha256": "bc586ae5baffced77619cfc73e687eba4ecb9c74a7ada78a6a94fb2dac2b7219"
+  },
+  {
+    "file": "tests/test_zero_reuse.py",
+    "bytes": 7808,
+    "sha256": "bf133a8720d02ddc7a8a53f9518538d0f0c34bf8adefc5ba652716c106566abd"
+  }
+]

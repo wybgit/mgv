@@ -59,6 +59,10 @@ def create_app(data_dir=None):
         c = copy.deepcopy(request.get_json())
         if c["mode"] not in ("demo", "llm") or type(c["repairs"]) is not int or not 0 <= c["repairs"] <= 5:
             raise ValueError("mode 应为 demo/llm；修复预算 0..5")
+        budget = c.get("resource_budget", {"case_count":100})
+        if not isinstance(budget, dict) or set(budget)-{"case_count"} or type(budget.get("case_count")) is not int or not 1 <= budget["case_count"] <= 10000:
+            raise ValueError("管理员case_count资源预算应为1..10000")
+        c["resource_budget"] = budget
         l = c["llm"]
         if l.get("protocol", "openai-completions") not in ("openai-completions", "anthropic-messages"):
             raise ValueError("不支持的LLM协议")
@@ -124,13 +128,12 @@ def create_app(data_dir=None):
         project(pid)
         body = request.get_json()
         text = body["request"].strip()
-        limit = body.get("limit", 3)
         selected = body.get("rules", ["baseline"])
-        if not text or len(text) > 20000 or type(limit) is not int or not 1 <= limit <= 50:
-            raise ValueError("需求不能为空且 <=20000 字；task数量上限1..50")
+        if not text or len(text) > 20000:
+            raise ValueError("需求不能为空且 <=20000 字")
         if not selected or any(r not in {x["id"] for x in RULES} for r in selected):
             raise ValueError("请选择有效规则")
-        return jsonify(service.generate(pid, text, selected, limit, bool(body.get("plan_only")), bool(body.get("unchanged")))), 202
+        return jsonify(service.workflow.submit(pid, {"action":"design", "request_id":body.get("request_id", uid()), "request":text, "rules":selected, "mode":"cases" if body.get("plan_only") else "auto", "unchanged":bool(body.get("unchanged"))})), 202
 
     @app.post("/api/projects/<pid>/execute")
     def execute(pid):
@@ -182,6 +185,8 @@ def create_app(data_dir=None):
 
     from .workbench_api import register_workbench_api
     register_workbench_api(app, service, project)
+    from .workflow_api import register as register_workflow_api
+    register_workflow_api(app, service, project)
     from .artifact_views import register as register_artifact_views
     register_artifact_views(app, service, project)
     return app
