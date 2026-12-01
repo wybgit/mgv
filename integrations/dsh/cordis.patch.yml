@@ -1,5 +1,0 @@
-- insert:
-    - id: mgv-model-harness
-      name: '@mgv/dsh-model-harness'
-      config:
-        endpoint: http://127.0.0.1:8600

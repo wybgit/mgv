@@ -1,5 +1,0 @@
-{
-  "template_id": "mgv.native-design",
-  "version": "1.0",
-  "text": "[泛化工作台明确下发：原生测试设计]\n泛化任务ID={{campaign_id}}\n需求ID={{requirement_id}}\n派发请求ID={{dispatch_request_id}}\n需求={{requirement}}\n只设计、不生成模型、不执行工具。先调用一次mgv_get_campaign读取本任务已有覆盖，不必列出其他主题或文件。去重仅限本任务已关联用例；零新增引用格式为task:<本任务已有ID>，其他主题不能算本任务已覆盖。\n依据工具提供的content schema提交完整设计，使用中文，opset13静态模型、SS928仅ATC。content优先传对象，也可传完整JSON文本；禁止双重JSON.stringify，禁止提交最小占位对象做试探。数量由你分析并说明理由；recommended_case_count大于0时no_additional_cases必须为false或省略，只有数量为0才可为true且必须引用本任务真实已有用例。张量形状是维度，不是输入样本值，必须分别说明Shape与Data_Range/Data_Value，不能把维度数字当作正数分支覆盖。完整时complete:true、continuation:null。\n调用mgv_submit_design，project_id={{campaign_id}}，requirement_id={{requirement_id}}，dispatch_request_id={{dispatch_request_id}}。此派发请求引用用于关联实际模板与prompt，不要遗漏或改写。每次不同正文使用新request_id。校验错误最多修正一次，仍失败就解释错误并结束。返回completed后简短报告design_id/version并结束，不再重复提交。queued/running时最多查询一次mgv_get_operation，仍未完成则报告排队与operation_id，用户可在工作台继续查看。不要把queued说成保存完成。"
-}

@@ -1,6 +1,0 @@
-* text=auto eol=lf
-*.png binary
-*.onnx binary
-*.om binary
-*.bin binary
-*.npy binary
