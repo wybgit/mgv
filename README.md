@@ -1,4 +1,4 @@
-# mgv3 — ATC 泛化验证工具
+# mgv — ATC 泛化验证工具
 
 自然语言 → AI 拆解测试用例 → IR JSON → ONNX → golden 推理 → 容器内 ATC 编译+指令仿真 → 精度比对（余弦≥0.95）→ AI 归因报告。失败自动回炉。
 
@@ -14,6 +14,8 @@ python run.py               # http://127.0.0.1:8600
 - `data/.env` 含 `INTERN_API_KEY=...`（LLM：intern-latest）
 - docker 镜像 `mgv/qiankunbp-svp:5.0.3.17` 可用（mindcmd oneclick）
 - `web/dist/` 已构建（`cd web && npm i && npm run build`）；部署后完全离线
+
+在设置页的「Docker 模型验证后端」中填写新镜像引用。可先检查 Docker 与本机镜像是否可用，再保存。替换镜像需要提供兼容的 MindCmd oneclick 环境。新任务保存提交时的镜像引用，后续更改全局设置无需重启，并且不会改变这些任务的镜像引用。ATC 产物报告包含实际使用的镜像 ID。
 
 ## 页面
 

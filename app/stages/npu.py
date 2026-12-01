@@ -47,7 +47,7 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
         report = await tool.compile_and_sim(
             mount_dir / "model.onnx", input_bins, ndir,
             soc=job.options.get("soc", "Hi3519DV500"),
-            token=job.token, on_log=on_log)
+            token=job.token, on_log=on_log, image=job.options.get("docker_image"))
     except ToolError as e:
         # suspected_defect 语义：合法 ONNX 被 ATC 拒绝 = 工具链问题现场
         case.last_error = ""
@@ -56,7 +56,8 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
                                       "utf-8")
     case.npu_report = report
     return {"om_kb": round(report["om_bytes"] / 1024, 1),
-            "soc": report["soc"]}
+            "soc": report["soc"], "image": report.get("image"),
+            "image_id": report.get("image_id")}
 
 
 async def run_funcsim(mgr: JobManager, job: Job, case: Case) -> dict:

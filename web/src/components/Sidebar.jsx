@@ -40,7 +40,7 @@ export function Sidebar() {
       <div class="brand" onClick={() => route("/")}>
         <HardDrive size={22} />
         <div>
-          <b>mgv3</b>
+          <b>mgv</b>
           <small>ATC 泛化验证</small>
         </div>
       </div>

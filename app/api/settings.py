@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from .. import config
+from ..tools.mindcmd_adapter import ToolError, docker_output, resolve_image, validate_image
 
 router = APIRouter()
 
 
+class DockerTestBody(BaseModel):
+    image: str | None = None
+
+
 def create_settings_router() -> APIRouter:
     r = APIRouter()
-
-    class TestBody(BaseModel):
-        pass
 
     @r.get("/api/settings")
     async def get_settings():
@@ -26,11 +28,33 @@ def create_settings_router() -> APIRouter:
     @r.put("/api/settings")
     async def put_settings(cfg: dict):
         cfg.pop("scenarios", None)  # The scenario catalog has its own write endpoint.
+        if "image" in cfg.get("npu", {}):
+            try:
+                cfg["npu"]["image"] = validate_image(cfg["npu"]["image"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         if cfg.get("llm", {}).get("api_key") is True:  # 前端原样回传脱敏值
             cfg["llm"]["api_key"] = config.load_settings()["llm"].get("api_key", "")
         merged = config.save_settings(cfg)
         merged["llm"]["api_key"] = bool(merged["llm"].get("api_key"))
         return merged
+
+    @r.post("/api/settings/test-docker")
+    async def test_docker(body: DockerTestBody):
+        try:
+            image = validate_image(body.image if body.image is not None else config.load_settings()["npu"]["image"])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        try:
+            version = await docker_output("info", "--format", "{{.ServerVersion}}")
+        except ToolError as exc:
+            return {"ok": False, "docker_ok": False, "error": str(exc)}
+        try:
+            image_id = await resolve_image(image)
+        except ToolError as exc:
+            return {"ok": False, "docker_ok": True, "version": version,
+                    "image": image, "error": str(exc)}
+        return {"ok": True, "docker_ok": True, "version": version, "image": image, "image_id": image_id}
 
     @r.post("/api/settings/test-llm")
     async def test_llm():

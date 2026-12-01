@@ -21,7 +21,8 @@ const STAGE_OPTION = {
 };
 
 export function stageEnabled(stage, options) {
-  return options?.[STAGE_OPTION[stage]] !== false;
+  return options?.[STAGE_OPTION[stage]] !== false
+    && (stage !== "compare" || options?.do_golden !== false);
 }
 
 export function MiniPipeline({ stages, stageList, options, onSelect, selected }) {

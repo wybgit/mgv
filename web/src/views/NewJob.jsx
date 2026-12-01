@@ -12,7 +12,11 @@ export function NewJob() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const invalidPipeline = !opts.do_convert ? "新用例需要启用模型转换以生成 ONNX"
+    : opts.do_funcsim && !opts.do_atc ? "指令仿真需要先启用 NPU 编译" : "";
+
   const submit = async () => {
+    if (invalidPipeline) return;
     if (!prompt.trim()) { setErr("任务描述不能为空"); return; }
     setBusy(true); setErr("");
     try {
@@ -46,7 +50,7 @@ export function NewJob() {
           value={prompt} onInput={(e) => setPrompt(e.target.value)} />
         <div class="row">
           <div>
-            <label>目标 SoC</label>
+            <label>目标 SoC（记录）</label>
             <select value={opts.soc} onChange={(e) => setOpts({ ...opts, soc: e.target.value })}>
               <option>Hi3519DV500</option>
               <option>Hi3516DV500</option>
@@ -65,9 +69,12 @@ export function NewJob() {
           {chip("do_funcsim", "指令仿真")}
           {chip("do_analyze", "AI 综合分析")}
         </div>
+        {(opts.do_atc || opts.do_funcsim) && <p class="dim">MindCmd 镜像中的 oneclick 决定实际工具链目标；编译和仿真由同一次容器调用处理。</p>}
+        {opts.do_funcsim && !opts.do_golden && <p class="dim">未启用 Golden 推理，流水线会跳过精度比对。</p>}
+        {invalidPipeline && <p class="err" role="status">{invalidPipeline}</p>}
         <ScenarioPicker selected={scenarioIds} onSelect={setScenarioIds} />
         {err && <div class="err">{err}</div>}
-        <button class="btn primary" disabled={busy} onClick={submit}>
+        <button class="btn primary" disabled={busy || !!invalidPipeline} onClick={submit}>
           {busy ? "提交中…" : "提交任务"}
         </button>
       </div>

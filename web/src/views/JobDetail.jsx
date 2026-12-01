@@ -111,7 +111,8 @@ export function JobDetail({ id }) {
               <span class="chip static" key={k}>{OPT_LABEL[k] || k} 已跳过</span>
             ))}
             {j.options?.scenarios?.map((scenario) => <span class="chip static" key={scenario.id}>{scenario.name}</span>)}
-            {j.options?.soc && <span class="chip static">SoC: {j.options.soc}</span>}
+            {j.options?.docker_image && <span class="chip static">镜像 · {j.options.docker_image}</span>}
+            {j.options?.soc && <span class="chip static">SoC 记录 · {j.options.soc}</span>}
             {j.options?.retry_budget != null && <span class="chip static">回炉预算: {j.options.retry_budget}</span>}
           </span>
         </div>

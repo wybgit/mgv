@@ -64,26 +64,60 @@ def _publish_log_lines(lines: list[bytes], on_log) -> None:
         on_log("\n".join(chunk))
 
 
+def validate_image(value: str) -> str:
+    import re
+    if not isinstance(value, str):
+        raise ValueError("请输入 Docker 镜像引用")
+    image = value.strip()
+    if not re.fullmatch(r"[a-zA-Z0-9\[][a-zA-Z0-9_.:/@\[\]-]{0,511}", image):
+        raise ValueError("Docker 镜像引用无效，请填写镜像名、标签或摘要")
+    return image
+
+
+async def docker_output(*args: str) -> str:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    except FileNotFoundError as exc:
+        raise ToolError("environment_error", "验证后端找不到 Docker CLI") from exc
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=12)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise ToolError("environment_error", "Docker 命令响应超时") from exc
+    if proc.returncode:
+        raise ToolError("environment_error", stderr.decode("utf-8", "replace").strip()[-400:] or "Docker 命令失败")
+    return stdout.decode("utf-8", "replace").strip()
+
+
+async def resolve_image(image: str) -> str:
+    return await docker_output("image", "inspect", "--format", "{{.Id}}", "--", validate_image(image))
+
+
 class MindcmdTool:
     name = "mindcmd"
     socs = ["Hi3519DV500", "Hi3516DV500"]
 
-    def __init__(self):
-        self.image = load_settings()["npu"]["image"]
-
     async def compile_and_sim(self, model: Path, input_bins: list[Path],
                               out_dir: Path, soc: str, token=None,
-                              on_log=None) -> dict:
+                              on_log=None, *, image: str | None = None) -> dict:
         """oneclick 链：ATC 编译 + GT + funcsim 一次完成。返回产物定位报告。"""
         out_dir.mkdir(parents=True, exist_ok=True)
         in_dir = model.parent
         soc = soc or load_settings()["npu"].get("soc", "Hi3519DV500")
 
-        inspect = await asyncio.create_subprocess_exec(
-            "docker", "image", "inspect", self.image,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        if await inspect.wait() != 0:
-            raise ToolError("environment_error", f"Docker 镜像不可用: {self.image}")
+        image = image or load_settings()["npu"]["image"]
+        try:
+            image_id = await resolve_image(image)
+        except (ValueError, ToolError) as exc:
+            raise ToolError("environment_error", f"Docker 镜像不可用：{image}。{exc}") from exc
 
         workspace = out_dir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
@@ -95,7 +129,7 @@ class MindcmdTool:
             + f" && mindcmd oneclick onnx -m {model.name} -i '{input_list}'"
             + " --input_type=FP32"
             + "; __rc=$?; find /root/MindCmd-WorkSpace -name latest_result"
-            " -type l -delete 2>/dev/null; chmod -R a+rwX /root/MindCmd-WorkSpace"
+            " -type l -delete 2>/dev/null; chmod -R a+rwX /root/MindCmd-WorkSpace /output/run"
             " 2>/dev/null; exit $__rc")
 
         container = "mgv3-" + uuid4().hex[:12]
@@ -106,7 +140,7 @@ class MindcmdTool:
             "--mount", f"type=bind,src={out_dir.resolve()},dst=/output",
             "--mount", f"type=bind,src={workspace.resolve()},dst=/root/MindCmd-WorkSpace",
             "--workdir", "/output", "--entrypoint", "/bin/bash",
-            self.image, "-c", script,
+            image_id, "-c", script,
         ]
         (out_dir / "argv.json").write_text(
             __import__("json").dumps(argv, ensure_ascii=False, indent=2), "utf-8")
@@ -147,7 +181,7 @@ class MindcmdTool:
         finally:
             await self._rm(container)
 
-        report = {"kind": self.name, "soc": soc, "image": self.image, "exit_code": rc}
+        report = {"kind": self.name, "soc": soc, "image": image, "image_id": image_id, "exit_code": rc}
         if rc != 0:
             text = log_path.read_text("utf-8", "replace")
             if ("[ERROR][" in text or "Invoke ATC failed" in text

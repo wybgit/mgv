@@ -372,3 +372,54 @@ def test_atc_log_records_keep_newlines_and_progress():
     chunks = []
     _publish_log_lines([b"compile started\r", b"", b"10%\r100%", b"compile done"], chunks.append)
     assert chunks == ["compile started\n\n100%\ncompile done"]
+
+
+@pytest.mark.asyncio
+async def test_docker_settings_apply_to_new_jobs(tmp_path, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from app import config
+    from app.api import settings
+    from app.core import runner
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(runner, "JOBS_DIR", tmp_path / "jobs")
+    inspected = []
+
+    async def docker_output(*_):
+        return "24.0"
+
+    async def resolve_image(image):
+        inspected.append(image)
+        return "sha256:example"
+
+    async def noop(*_):
+        pass
+
+    monkeypatch.setattr(settings, "docker_output", docker_output)
+    monkeypatch.setattr(settings, "resolve_image", resolve_image)
+    manager = JobManager(EventStore(tmp_path / "test.db"), None, None)
+    monkeypatch.setattr(manager, "_run_job", noop)
+    first = await manager.submit("first")
+    app = FastAPI()
+    app.include_router(settings.create_settings_router())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for image in ("--bad", "contains spaces", ""):
+            response = await client.put("/api/settings", json={"npu": {"image": image}})
+            assert response.status_code == 422
+        image = "registry.local:5000/repo/mindcmd:latest"
+        response = await client.post("/api/settings/test-docker", json={"image": image})
+        assert response.json()["image_id"] == "sha256:example"
+        assert inspected == [image]
+        response = await client.put("/api/settings", json={"npu": {"image": image}})
+        assert response.status_code == 200
+    second = await manager.submit("second")
+    assert manager.jobs[first].options["docker_image"] == config.DEFAULTS["npu"]["image"]
+    assert manager.jobs[second].options["docker_image"] == image
+    with pytest.raises(ValueError, match="指令仿真"):
+        await manager.submit("invalid", {"do_atc": False, "do_funcsim": True})
+    with pytest.raises(ValueError, match="模型转换"):
+        await manager.submit("invalid", {"do_convert": False})
+    await asyncio.gather(manager._tasks[first], manager._tasks[second])

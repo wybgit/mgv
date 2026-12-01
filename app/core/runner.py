@@ -143,8 +143,13 @@ class JobManager:
             "retry_budget": cfg["verify"]["retry_budget"],
             "soc": cfg["npu"]["soc"],
         }.items()}, **(options or {})}
+        if not opts["do_convert"]:
+            raise ValueError("新用例需要先启用模型转换，才能生成 ONNX")
+        if opts["do_funcsim"] and not opts["do_atc"]:
+            raise ValueError("指令仿真需要先启用 NPU 编译")
         from ..scenarios import select_scenarios
         opts["scenarios"] = select_scenarios(scenario_ids or [])
+        opts["docker_image"] = cfg["npu"]["image"]
         job_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
         job = Job(job_id=job_id, prompt=prompt, options=opts)
         self.jobs[job_id] = job
@@ -494,7 +499,8 @@ class JobManager:
 
     def _enabled_stages(self, job: Job) -> list[dict]:
         return [s for s in CASE_STAGES
-                if job.options.get(STAGE_OPT[s["name"]], True)]
+                if job.options.get(STAGE_OPT[s["name"]], True)
+                and (s["name"] != "compare" or job.options.get("do_golden", True))]
 
     async def _run_case(self, job: Job, case: Case):
         stages = self._enabled_stages(job)

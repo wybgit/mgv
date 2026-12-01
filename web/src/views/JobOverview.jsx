@@ -16,7 +16,8 @@ export function JobOverview({ id }) {
   }, [id]);
 
   const j = job.value;
-  const rows = caseRows.value;
+  const statusOrder = { failed: 0, running: 1, interrupted: 2, cancelled: 3, pending: 4, passed: 5 };
+  const rows = [...caseRows.value].sort((a, b) => (statusOrder[a.status] ?? 6) - (statusOrder[b.status] ?? 6) || a.seq - b.seq);
   const st = bigStats.value;
 
   if (j.status === "loading") return <div class="empty">加载中…</div>;

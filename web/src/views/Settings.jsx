@@ -10,10 +10,6 @@ const SECTIONS = [
     ["do_atc", "NPU 编译", "check"], ["do_funcsim", "指令仿真", "check"],
     ["do_analyze", "综合分析(默认开)", "check"], ["retry_budget", "失败重试次数", "number"],
   ]},
-  { key: "npu", title: "NPU 工具链", fields: [
-    ["image", "Docker 镜像"], ["soc", "目标 SoC"], ["compile_mode", "编译模式(wrapper/native)"],
-    ["native_args", "原生模式透传参数"],
-  ]},
   { key: "pools", title: "并发池", fields: [
     ["llm_concurrency", "LLM 并发", "number"], ["docker_concurrency", "Docker 并发", "number"],
   ]},
@@ -22,6 +18,8 @@ const SECTIONS = [
 export function Settings() {
   const [cfg, setCfg] = useState(null);
   const [dirty, setDirty] = useState(false);
+  const [docker, setDocker] = useState(null);
+  const [probing, setProbing] = useState(false);
   const [msg, setMsg] = useState("");
 
   useEffect(() => { fetch("/api/settings").then((r) => r.json()).then(setCfg); }, []);
@@ -34,7 +32,10 @@ export function Settings() {
     const body = JSON.parse(JSON.stringify(cfg));
     const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (r.ok) { setCfg(await r.json()); setDirty(false); setMsg("已保存"); }
-    else setMsg(await r.text());
+    else {
+      const result = await r.json().catch(() => ({}));
+      setMsg(typeof result.detail === "string" ? result.detail : "设置保存失败");
+    }
   };
 
   const testLLM = async () => {
@@ -42,6 +43,24 @@ export function Settings() {
     const r = await fetch("/api/settings/test-llm", { method: "POST" });
     const d = await r.json();
     setMsg(d.ok ? `连接正常，模型：${(d.models || []).slice(0, 5).join(", ")}` : `失败：${d.error}`);
+  };
+
+  const testDocker = async () => {
+    const image = cfg.npu.image;
+    setProbing(true);
+    setDocker(null);
+    try {
+      const r = await fetch("/api/settings/test-docker", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image }),
+      });
+      const result = await r.json();
+      setDocker({ ...result, requested: image, error: result.error || result.detail });
+    } catch {
+      setDocker({ requested: image, error: "Docker 检查请求失败" });
+    } finally {
+      setProbing(false);
+    }
   };
 
   const apiKeyInput = (sec) => {
@@ -67,6 +86,21 @@ export function Settings() {
       {msg && <div class="card msg">{msg}</div>}
       {dirty && <div class="card msg warn">有未保存修改</div>}
       <div class="settings-grid">
+        <section class="card task-panel">
+          <h3>Docker 模型验证后端</h3>
+          <label>验证镜像
+            <input value={cfg.npu.image} onInput={(e) => set("npu", "image", e.target.value)}
+              placeholder="仓库/镜像:标签" />
+          </label>
+          <p class="dim">镜像需提供 MindCmd oneclick 工具链。保存后，新任务使用所选镜像。</p>
+          <button type="button" class="btn" onClick={testDocker} disabled={probing || !cfg.npu.image.trim()}>
+            {probing ? "检查中…" : "检查 Docker 与镜像"}
+          </button>
+          {docker?.requested === cfg.npu.image && <div role="status" class={docker.ok ? "dim" : "err"}>
+            {docker.ok ? "Docker " + docker.version + " 可用，已找到镜像 " + docker.image_id
+              : (docker.docker_ok ? "Docker 已连接 · " : "") + (docker.error || "检查失败")}
+          </div>}
+        </section>
         {SECTIONS.map((sec) => (
           <div class="card" key={sec.key}>
             <h3>{sec.title}</h3>

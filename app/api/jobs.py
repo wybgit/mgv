@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Annotated, Callable
@@ -9,6 +11,7 @@ from typing import Annotated, Callable
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.background import BackgroundTask
 
 from ..scenarios import add_scenario, list_scenarios
 from ..core.runner import JobManager
@@ -194,12 +197,28 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
         if snap is None:
             raise HTTPException(404, "job not found")
         job_dir = mgr.job_dir(job_id)
-        zpath = job_dir / f"{job_id}.zip"
-        if not zpath.exists():
-            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as zf:
-                for f in sorted(job_dir.rglob("*")):
-                    if f.is_file() and f != zpath:
-                        zf.write(f, f.relative_to(job_dir))
-        return FileResponse(zpath, filename=f"{job_id}.zip")
+        archive_name = f"{job_id}.zip"
+
+        def build_archive() -> Path:
+            with tempfile.NamedTemporaryFile(prefix="mgv-export-", suffix=".zip", delete=False) as handle:
+                target = Path(handle.name)
+            try:
+                with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
+                    for f in sorted(job_dir.rglob("*")):
+                        if not f.is_file() or f == job_dir / archive_name:
+                            continue
+                        try:
+                            zf.write(f, f.relative_to(job_dir))
+                        except FileNotFoundError:
+                            # A running stage can replace a temporary output while an export is built.
+                            continue
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+            return target
+
+        zpath = await asyncio.to_thread(build_archive)
+        return FileResponse(zpath, filename=archive_name,
+                            background=BackgroundTask(zpath.unlink, missing_ok=True))
 
     return r
