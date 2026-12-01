@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.background import BackgroundTask
 
+from ..llm.client import LLMError
 from ..scenarios import add_scenario, list_scenarios
 from ..core.runner import JobManager
 from ..core.events import EventStore
@@ -26,7 +27,7 @@ class JobOptions(BaseModel):
     do_atc: bool = True
     do_funcsim: bool = True
     do_analyze: bool = True
-    retry_budget: int = 3
+    retry_budget: int = Field(default=3, ge=0, le=10)
     soc: str = "Hi3519DV500"
 
 
@@ -133,6 +134,16 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
             raise HTTPException(409, str(exc)) from exc
         return {"case_ids": case_ids}
 
+    @r.post("/api/jobs/{job_id}/analysis", status_code=202)
+    async def start_analysis(job_id: str):
+        try:
+            get_manager().start_analysis(job_id)
+        except KeyError:
+            raise HTTPException(404, "任务不存在")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"status": "running"}
+
     @r.post("/api/jobs/{job_id}/coverage")
     async def analyze_coverage(job_id: str):
         mgr = get_manager()
@@ -142,10 +153,14 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
             raise HTTPException(409, "尚无用例可供分析")
         try:
             return await mgr.analyze_coverage(job_id)
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(504, "完备度分析在 120 秒内未完成，可能仍在等待 LLM 资源或生成结果") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(502, "完备度分析失败，请检查 LLM 配置后重试") from exc
+        except (LLMError, RuntimeError) as exc:
+            get_store().emit(job_id, "stage.log", {"line": f"完备度分析失败：{exc}", "level": "warn"},
+                             stage="coverage")
+            raise HTTPException(502, str(exc)[:300]) from exc
 
     @r.post("/api/jobs/{job_id}/cancel")
     async def cancel(job_id: str):

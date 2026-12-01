@@ -122,11 +122,12 @@ class MindcmdTool:
         workspace = out_dir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         copy_list = " ".join(shlex.quote(f"/input/{p.name}") for p in input_bins)
-        input_list = ";".join(p.name for p in input_bins)
+        input_list = shlex.quote(";".join(p.name for p in input_bins))
+        model_name = shlex.quote(model.name)
         script = (
-            "mkdir -p /output/run && cp /input/" + model.name + " " + copy_list
+            "mkdir -p /output/run && cp " + shlex.quote(f"/input/{model.name}") + " " + copy_list
             + " /output/run/ && cd /output/run"
-            + f" && mindcmd oneclick onnx -m {model.name} -i '{input_list}'"
+            + f" && mindcmd oneclick onnx -m {model_name} -i {input_list}"
             + " --input_type=FP32"
             + "; __rc=$?; find /root/MindCmd-WorkSpace -name latest_result"
             " -type l -delete 2>/dev/null; chmod -R a+rwX /root/MindCmd-WorkSpace /output/run"
@@ -196,18 +197,16 @@ class MindcmdTool:
         if not project or not release_om:
             raise ToolError("adapter_error", "oneclick 退出 0 但未找到 release om")
         report["om_bytes"] = release_om.stat().st_size
-        sim_dump = _find_one(f"{_glob.escape(str(project))}/dump/funcsim/trap/*.bin")
-        if not sim_dump:
+        sim_dumps = sorted((project / "dump" / "funcsim" / "trap").glob("*.bin"))
+        if not sim_dumps:
             raise ToolError("adapter_error", "退出 0 但缺少仿真输出 dump")
-        report.update({"om_path": str(release_om), "sim_dump": str(sim_dump),
+        report.update({"om_path": str(release_om), "sim_dump": str(sim_dumps[-1]), "sim_dumps": [str(path) for path in sim_dumps],
                         "project_dir": str(project)})
         return report
 
     @staticmethod
     async def _rm(container: str):
         try:
-            await asyncio.create_subprocess_exec(
-                "docker", "rm", "-f", container,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        except OSError:
-            pass
+            await docker_output("rm", "-f", container)
+        except ToolError:
+            pass  # The container may never have started.

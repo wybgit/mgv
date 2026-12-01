@@ -7,7 +7,7 @@ import json
 
 from ..core.runner import Case, Job, JobManager
 from ..llm.jsonl import extract_json
-from ..llm.prompts import planner_prompt
+from ..llm.prompts import CASE_PLANNING_RULES, planner_prompt
 
 
 def parse_candidates(answer: str, limit: int = 8, *, fallback_prompt: str = "") -> list[dict]:
@@ -29,6 +29,7 @@ def parse_candidates(answer: str, limit: int = 8, *, fallback_prompt: str = "") 
             "rebuild_prompt": prompt.strip(),
             "task": str(item.get("task") or "").strip()[:100],
             "gap": str(item.get("gap") or item.get("intent") or "").strip()[:300],
+            "scenario": str(item.get("scenario") or "").strip()[:100],
         })
     return candidates
 
@@ -39,7 +40,7 @@ async def run_plan(mgr: JobManager, job: Job) -> list[Case]:
         try:
             async with mgr.pools.llm:
                 answer = await asyncio.wait_for(mgr.llm.chat(
-                    planner_prompt(requirement, limit),
+                    planner_prompt(requirement, limit), temperature=0.1, structured=True,
                     on_delta=lambda kind, text: mgr.store.emit(
                         job.job_id, "llm.delta", {"kind": kind, "text": text}, stage="plan"),
                 ), timeout=120)
@@ -87,16 +88,23 @@ async def plan_supplement(mgr: JobManager, job: Job, prompt: str) -> list[dict]:
     async with mgr.pools.llm:
         answer = await asyncio.wait_for(mgr.llm.chat([
             {"role": "system", "content": (
-                "按用户补充要求审查已有 NPU 验证用例并提议独立、可执行的新用例。"
-                "只补有实际覆盖差异的用例，已有覆盖则返回空数组。"
-                '只输出 JSON：{"cases":[{"name":"短名称","task":"子任务",'
-                '"intent":"验证意图","gap":"补足的覆盖缺口","rebuild_prompt":"完整生成要求"}]}。最多 8 条。'
+                "根据用户新描述、原始需求、已选测试场景和已有用例设计增量用例。"
+                "优先覆盖新描述；按适用的场景 Prompt 具体化参数，不能引入用户未要求的额外算子。"
+                "只追加尚未覆盖的配置；相同拓扑、参数、输入输出与类型视为重复。"
+                "已有覆盖时返回空数组。scenario 只能填 scenarios 中的场景名称，无法归类时填空字符串。"
+                + CASE_PLANNING_RULES +
+                '只输出 JSON：{"cases":[{"name":"用例名","task":"子任务分组",'
+                '"scenario":"场景名称或空字符串","intent":"验证意图","gap":"新增覆盖差异",'
+                '"rebuild_prompt":"独立、完整的生成规格"}]}。最多 8 条。'
             )},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-        ]), timeout=120)
+        ], temperature=0.1, structured=True), timeout=120)
     seen = {" ".join((c.rebuild_prompt or c.intent).split()).casefold() for c in job.cases}
+    scenario_names = {scenario["name"] for scenario in context["scenarios"]}
     candidates = []
     for item in parse_candidates(answer):
+        if item["scenario"] not in scenario_names:
+            item["scenario"] = ""
         key = " ".join(item["rebuild_prompt"].split()).casefold()
         if key not in seen:
             candidates.append(item)

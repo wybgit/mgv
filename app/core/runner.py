@@ -50,6 +50,10 @@ def _artifact_kind(name: str, rel: str) -> str | None:
     return None
 
 
+class JobCancelled(Exception):
+    """The user cancelled this job through its cancellation token."""
+
+
 class CancelToken:
     def __init__(self):
         self.event = asyncio.Event()
@@ -61,6 +65,22 @@ class CancelToken:
     @property
     def cancelled(self) -> bool:
         return self.event.is_set()
+
+
+    async def run(self, operation):
+        """Cancel an operation even while it is waiting for a resource slot."""
+        work = asyncio.create_task(operation)
+        stop = asyncio.create_task(self.event.wait())
+        try:
+            done, _ = await asyncio.wait((work, stop), return_when=asyncio.FIRST_COMPLETED)
+            if stop in done:
+                raise JobCancelled()
+            return work.result()
+        finally:
+            for task in (work, stop):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(work, stop, return_exceptions=True)
 
 
 @dataclass
@@ -94,6 +114,8 @@ class Job:
     stats: dict = field(default_factory=dict)
     cases: list[Case] = field(default_factory=list)
     verdict: dict = field(default_factory=dict)
+    analysis_status: str = "pending"
+    analysis_error: str = ""
     coverage: dict = field(default_factory=dict)
     supplement: dict = field(default_factory=dict)
     token: CancelToken = field(default_factory=CancelToken)
@@ -107,6 +129,8 @@ class JobManager:
         self.pools = ResourcePools()
         self.jobs: dict[str, Job] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._analysis_tasks: dict[str, asyncio.Task] = {}
+        self._db_writes: set[asyncio.Task] = set()
         self._stage_impls: dict[str, Callable] = {}  # 由 stages/ 注册
         self._artifact_handlers: dict[str, Callable] = {}
         self._register_default_stages()
@@ -195,8 +219,8 @@ class JobManager:
         job = self.jobs.get(job_id)
         if not job:
             return False, "job not found"
-        if job.status in ("running", "paused"):
-            return False, "运行中任务拒删，请先取消"
+        if job.status in ("running", "paused") or job_id in self._analysis_tasks:
+            return False, "任务正在执行或分析，请等待结束"
         self._tasks.pop(job_id, None)
         self.jobs.pop(job_id, None)
         d = self.job_dir(job_id)
@@ -221,8 +245,8 @@ class JobManager:
         case = next((c for c in job.cases if c.case_id == case_id), None)
         if case is None:
             return False, "case not found"
-        if job.status in ("running", "paused"):
-            return False, "任务运行中不可重跑"
+        if job.status in ("running", "paused") or job_id in self._analysis_tasks:
+            return False, "任务正在执行或分析，请等待结束再重跑"
         if prompt is not None and from_stage and from_stage != STAGE_ORDER[0]:
             return False, "修改 Prompt 后须从头执行"
         if from_stage and from_stage not in STAGE_ORDER:
@@ -264,6 +288,8 @@ class JobManager:
         job.token = CancelToken()
         job.status = "running"
         job.verdict = {}
+        job.analysis_status = "pending"
+        job.analysis_error = ""
         self.store.emit(job.job_id, "job.status", {"status": "running", "clear_verdict": True})
         self._persist_job(job)
 
@@ -285,8 +311,8 @@ class JobManager:
         return name
 
     def _append_cases(self, job: Job, candidates: list[dict]) -> list[str]:
-        if job.status in ("running", "paused"):
-            raise ValueError("请等待当前任务执行结束")
+        if job.status in ("running", "paused") or job.job_id in self._analysis_tasks:
+            raise ValueError("请等待当前任务执行或分析结束")
         seq = max((c.seq for c in job.cases), default=-1) + 1
         used = {c.name.casefold() for c in job.cases}
         cases = []
@@ -330,8 +356,8 @@ class JobManager:
             raise ValueError("用例计划已更新，请重新生成候选用例")
         used = {c.name.casefold() for c in job.cases}
         for item in candidates:
-            item["scenario"] = "用例补充"
-            item["display_name"] = self._unique_name(f"用例补充 · {item['name']}", used)
+            item["scenario"] = item.get("scenario") or "用例补充"
+            item["display_name"] = self._unique_name(f"{item['scenario']} · {item['name']}", used)
         token = uuid.uuid4().hex
         job.supplement = {"token": token, "revision": revision, "candidates": candidates}
         return {"token": token, "candidates": candidates}
@@ -354,28 +380,47 @@ class JobManager:
         revision = self._plan_revision(job)
         case_ids = [c.case_id for c in job.cases]
         plan = [{"task": c.task or c.name, "name": c.name, "intent": c.intent,
-                 "spec": c.rebuild_prompt} for c in job.cases]
-        async with self.pools.llm:
-            answer = await asyncio.wait_for(self.llm.chat([
-                {"role": "system", "content": (
-                    "评审 NPU 测试计划是否覆盖原始需求。逐条对照验证目标、算子、参数枚举、"
-                    "输入形状和边界，只列与原需求有关的缺口，区分已覆盖与信息不足。"
-                    "评审计划覆盖，不能据此推断执行通过。只输出 JSON："
-                    '{"summary":"简短结论","covered":["覆盖项"],'
-                    '"gaps":["缺口"],"suggestions":["可补充的子任务"]}'
-                )},
-                {"role": "user", "content": json.dumps(
-                    {"requirement": job.prompt, "plan": plan}, ensure_ascii=False)},
-            ]), timeout=120)
-        result = extract_json(answer)
-        if not isinstance(result, dict) or not isinstance(result.get("summary"), str):
-            raise RuntimeError("完备度分析未返回有效结论")
-        report = {"summary": result["summary"], "case_ids": case_ids}
-        for key in ("covered", "gaps", "suggestions"):
-            items = result.get(key)
-            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
-                raise RuntimeError("完备度分析返回格式不完整")
-            report[key] = items
+                 "spec": c.rebuild_prompt or c.intent} for c in job.cases]
+        messages = [
+            {"role": "system", "content": (
+                "评审 NPU 用例计划覆盖。以原始需求的明确条款和已选场景要求为检查范围，"
+                "逐项核对算子或拓扑、参数枚举、输入形状、类型和输出。"
+                "已覆盖项须指出用例名称；缺口须指出未覆盖的具体条款。未明确的要求归为信息不足，"
+                "不能凭空要求额外精度阈值、NPU 布局、同步或工具参数。"
+                "Data_Range 是本系统采样规则，与 NPU 原生参数无关。"
+                "只评审计划，禁止据此推断执行结果。建议只列可实际补测的差异。"
+                "直接返回以下四个字段，没有内容用空数组："
+                '{"summary":"简短结论","covered":["覆盖项"],'
+                '"gaps":["缺口"],"suggestions":["可补充的子任务"]}'
+            )},
+            {"role": "user", "content": json.dumps(
+                {"requirement": job.prompt, "scenarios": job.options.get("scenarios", []),
+                 "plan": plan}, ensure_ascii=False)},
+        ]
+
+        async def review():
+            async with self.pools.llm:
+                for attempt in range(2):
+                    answer = await self.llm.chat(messages, temperature=0.1, structured=True)
+                    try:
+                        result = extract_json(answer)
+                        if not isinstance(result.get("summary"), str) or not result["summary"].strip():
+                            raise ValueError("缺少非空的 summary")
+                        for key in ("covered", "gaps", "suggestions"):
+                            items = result.get(key)
+                            if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+                                raise ValueError(f"{key} 必须是字符串数组")
+                    except ValueError as exc:
+                        if attempt:
+                            raise RuntimeError(f"完备度报告格式不符合要求：{exc}") from exc
+                        messages.append({"role": "user", "content": (
+                            f"前次输出未通过格式校验：{exc}。按指定四字段重写完整 JSON，不添加其他文字。"
+                        )})
+                    else:
+                        return {"case_ids": case_ids, **{key: result[key]
+                                for key in ("summary", "covered", "gaps", "suggestions")}}
+
+        report = await asyncio.wait_for(review(), timeout=120)
         if revision != self._plan_revision(job) or self.jobs.get(job_id) is not job:
             raise ValueError("用例计划已更新，请重新分析完备度")
         job.coverage = report
@@ -404,14 +449,17 @@ class JobManager:
             return
         row = (job.status,
                json.dumps({"options": job.options, "stats": job.stats,
-                           "verdict": job.verdict, "coverage": job.coverage, "prompt": job.prompt}, ensure_ascii=False),
+                           "verdict": job.verdict, "coverage": job.coverage, "prompt": job.prompt,
+                           "analysis_status": job.analysis_status, "analysis_error": job.analysis_error}, ensure_ascii=False),
                job.job_id)
         self._write_q_put("UPDATE jobs SET status=?, params=? WHERE job_id=?", row)
 
     def _write_q_put(self, sql: str, args: tuple):
         try:
-            fut = asyncio.ensure_future(self._db_write(sql, args))
+            fut = asyncio.create_task(self._db_write(sql, args))
+            self._db_writes.add(fut)
             def _cb(f):
+                self._db_writes.discard(f)
                 if f.cancelled():
                     return
                 exc = f.exception()
@@ -451,8 +499,11 @@ class JobManager:
                     and not job.token.cancelled):
                 await self._stage_analyze(job)
             await self._finish(job)
+        except JobCancelled:
+            await self._finish(job)
         except asyncio.CancelledError:
-            pass
+            self._interrupt(job)
+            raise
         except Exception as e:  # noqa: BLE001 — job 级兜底
             import traceback
             traceback.print_exc()
@@ -467,7 +518,7 @@ class JobManager:
         self.store.emit(job.job_id, "stage.started", {"stage": "plan"})
         t0 = time.time()
         try:
-            cases = await run_plan(self, job)
+            cases = await job.token.run(run_plan(self, job))
             job.cases = cases
             used: set[str] = set()
             for c in cases:
@@ -478,24 +529,63 @@ class JobManager:
                             {"stage": "plan", "summary": {"cases": len(cases)},
                              "elapsed_s": round(time.time() - t0, 1)})
             self._persist_job(job)
-        except Exception as e:  # noqa: BLE001
+        except (JobCancelled, asyncio.CancelledError) as exc:
+            self._emit_stopped_stage(job, "plan", "cancelled" if isinstance(exc, JobCancelled) else "interrupted")
+            raise
+        except Exception as e:
             self.store.emit(job.job_id, "stage.failed",
                             {"stage": "plan", "error": str(e)[:500]}, stage="plan")
+            raise
 
-    async def _stage_analyze(self, job: Job):
+    def start_analysis(self, job_id: str):
+        job = self.jobs[job_id]
+        if job.status in ("running", "paused") or job_id in self._analysis_tasks:
+            raise ValueError("任务正在执行或分析，请等待结束")
+        if not any(case.stages and case.status in ("passed", "failed", "cancelled", "interrupted")
+                   for case in job.cases):
+            raise ValueError("当前没有可供归因的用例执行结果")
+
+        async def analyze():
+            try:
+                await self._stage_analyze(job, token=CancelToken())
+            finally:
+                self._analysis_tasks.pop(job_id, None)
+
+        job.analysis_status = "running"
+        job.analysis_error = ""
+        self._analysis_tasks[job_id] = asyncio.create_task(analyze())
+
+    async def _stage_analyze(self, job: Job, *, token: CancelToken | None = None):
         from ..stages.analyze import run_analyze
+        job.analysis_status = "running"
+        job.analysis_error = ""
         self.store.emit(job.job_id, "stage.started", {"stage": "analyze"})
+        self._persist_job(job)
         t0 = time.time()
+
+        async def review():
+            async with self.pools.llm:
+                return await run_analyze(self, job)
+
         try:
-            verdict = await run_analyze(self, job)
+            verdict = await (token or job.token).run(asyncio.wait_for(review(), timeout=120))
             job.verdict = verdict
+            job.analysis_status = "passed"
             self.store.emit(job.job_id, "job.analyze.completed", verdict)
             self.store.emit(job.job_id, "stage.completed",
                             {"stage": "analyze", "summary": {"category": verdict.get("category")},
                              "elapsed_s": round(time.time() - t0, 1)})
-        except Exception as e:  # noqa: BLE001
+        except (JobCancelled, asyncio.CancelledError) as exc:
+            job.analysis_status = "cancelled" if isinstance(exc, JobCancelled) else "interrupted"
+            self._emit_stopped_stage(job, "analyze", job.analysis_status)
+            raise
+        except Exception as exc:
+            job.analysis_status = "failed"
+            job.analysis_error = "AI 归因在 120 秒内未完成" if isinstance(exc, asyncio.TimeoutError) else str(exc)[:500]
             self.store.emit(job.job_id, "stage.failed",
-                            {"stage": "analyze", "error": str(e)[:500]}, stage="analyze")
+                            {"stage": "analyze", "error": job.analysis_error}, stage="analyze")
+        finally:
+            self._persist_job(job)
 
     def _enabled_stages(self, job: Job) -> list[dict]:
         return [s for s in CASE_STAGES
@@ -513,17 +603,15 @@ class JobManager:
                 case.status = "passed"
                 break
             stage_def, err = failed_stage
-            if job.token.cancelled:
+            if job.token.cancelled or err == "cancelled":
                 case.status = "cancelled"
-                if case.stages.get(stage_def["name"]):
-                    case.stages[stage_def["name"]]["status"] = "cancelled"
                 break
-            if stage_def["triage"] != "generator_fault" or case.retry_used >= budget:
-                case.status = "cancelled" if job.token.cancelled else "failed"
-                case.stages[stage_def["name"]]["status"] = \
-                    "cancelled" if job.token.cancelled else "failed"
+            stage_info = case.stages.get(stage_def["name"], {})
+            if (stage_def["triage"] != "generator_fault" or case.retry_used >= budget
+                    or not stage_info.get("retryable", True)):
+                case.status = "failed"
                 break
-            # 回炉：错误注入重新生成，产物不覆盖（attempt 目录隔离）
+            # 自动修复：把阶段错误反馈给生成器，产物不覆盖（attempt 目录隔离）
             self._archive_attempt(case)
             case.history[case.attempt]["status"] = "failed"
             case.retry_used += 1
@@ -537,71 +625,85 @@ class JobManager:
                             case_id=case.case_id)
             case.status = "running"
             self.persist_case(case)
+        self._complete_case(job, case)
+
+    def _complete_case(self, job: Job, case: Case):
         self.store.emit(job.job_id, "case.completed",
                         {"status": case.status, "attempt": case.attempt,
                          "retry_used": case.retry_used}, case_id=case.case_id)
         self.persist_case(case)
 
+    def _emit_stopped_stage(self, job: Job, stage: str, status: str, case: Case | None = None):
+        error = "用户取消" if status == "cancelled" else "服务停止，执行中断"
+        if case is not None:
+            case.stages[stage] = {"status": status, "attempt": case.attempt, "error": error}
+        self.store.emit(job.job_id, "stage.failed",
+                        {"stage": stage, "error": error, "triage": status},
+                        case_id=case.case_id if case else None, stage=stage)
+
     async def _run_chain(self, job: Job, case: Case, stages: list[dict]) -> tuple[dict, str] | None:
-        for s in stages:
-            if job.token.cancelled:
-                return s, "cancelled"
-            while job.status == "paused":  # 暂停：stage 边界等待
-                await asyncio.sleep(0.5)
-                if job.token.cancelled:
-                    return s, "cancelled"
-            name = s["name"]
+        for stage in stages:
+            name = stage["name"]
             impl = self._stage_impls.get(name)
             if impl is None:
-                case.stages[name] = {"status": "skipped", "summary": "未注册"}
-                continue
-            self.store.emit(job.job_id, "stage.started",
-                            {"stage": name, "attempt": case.attempt},
-                            case_id=case.case_id, stage=name)
+                raise RuntimeError(f"未注册流水线阶段：{name}")
+
+            async def execute():
+                if job.token.cancelled:
+                    raise JobCancelled()
+                case.stages[name] = {"status": "running", "attempt": case.attempt}
+                self.store.emit(job.job_id, "stage.started", {"stage": name, "attempt": case.attempt},
+                                case_id=case.case_id, stage=name)
+                return await asyncio.wait_for(impl(self, job, case), timeout=stage["timeout_s"])
+
+            async def acquire_and_execute():
+                while True:
+                    while job.status == "paused":
+                        await asyncio.sleep(.2)
+                    if not stage["pool"]:
+                        return await execute()
+                    async with getattr(self.pools, stage["pool"]):
+                        if job.status != "paused":
+                            return await execute()
+
+            if job.token.cancelled:
+                return stage, "cancelled"
             t0 = time.time()
             try:
-                async def _run():
-                    return await impl(self, job, case)
-                if s["pool"]:
-                    sem = getattr(self.pools, s["pool"])
-                    async with sem:
-                        result = await asyncio.wait_for(_run(), timeout=s["timeout_s"])
-                else:
-                    result = await asyncio.wait_for(_run(), timeout=s["timeout_s"])
-                case.stages[name] = {"status": "passed",
-                                     "summary": result or {},
-                                     "attempt": case.attempt,
-                                     "elapsed_s": round(time.time() - t0, 1)}
-                self.store.emit(job.job_id, "stage.completed",
-                                {"stage": name, "summary": result or {},
-                                 "elapsed_s": round(time.time() - t0, 1)},
-                                case_id=case.case_id, stage=name)
-            except asyncio.TimeoutError:
-                case.stages[name] = {"status": "failed", "error": "timeout",
-                                     "attempt": case.attempt,
-                                     "elapsed_s": s["timeout_s"]}
-                self.store.emit(job.job_id, "stage.failed",
-                                {"stage": name, "error": f"timeout after {s['timeout_s']}s",
-                                 "triage": s["triage"]},
-                                case_id=case.case_id, stage=name)
-                return s, "timeout"
+                result = await job.token.run(acquire_and_execute())
+            except JobCancelled:
+                if case.stages.get(name, {}).get("status") == "running":
+                    self._emit_stopped_stage(job, name, "cancelled", case)
+                return stage, "cancelled"
             except asyncio.CancelledError:
-                # 任务取消传播到本协程：不再向上抛（gather 会把它变成 job 级异常），
-                # 走 case 级 cancelled 收尾
-                case.stages[name] = {"status": "cancelled", "attempt": case.attempt}
+                if case.stages.get(name, {}).get("status") == "running":
+                    self._emit_stopped_stage(job, name, "interrupted", case)
+                raise
+            except Exception as exc:
+                error = f"阶段超时（{stage['timeout_s']}s）" if isinstance(exc, asyncio.TimeoutError) else str(exc)
+                tool_status = getattr(exc, "status", "")
+                triage = {"environment_error": "environment_error", "adapter_error": "tool_fault",
+                          "tool_failed": "tool_fault", "timeout": "tool_fault"}.get(tool_status, stage["triage"])
+                if not getattr(exc, "retryable", True):
+                    triage = "environment_error"
+                elapsed = round(time.time() - t0, 1)
+                case.stages[name] = {"status": "failed", "error": error, "attempt": case.attempt,
+                                     "elapsed_s": elapsed, "retryable": triage == "generator_fault"}
+                summary = None
+                if name == "compare" and case.compare_result:
+                    summary = {k: v for k, v in case.compare_result.items() if k != "tensors"}
+                    case.stages[name]["summary"] = summary
                 self.store.emit(job.job_id, "stage.failed",
-                                {"stage": name, "error": "cancelled", "triage": "cancelled"},
+                                {"stage": name, "error": error, "triage": triage,
+                                 "elapsed_s": elapsed, "summary": summary},
                                 case_id=case.case_id, stage=name)
-                return s, "cancelled"
-            except Exception as e:  # noqa: BLE001
-                case.stages[name] = {"status": "failed", "error": str(e)[:500],
-                                     "attempt": case.attempt,
-                                     "elapsed_s": round(time.time() - t0, 1)}
-                self.store.emit(job.job_id, "stage.failed",
-                                {"stage": name, "error": str(e)[:500],
-                                 "triage": s["triage"]},
-                                case_id=case.case_id, stage=name)
-                return s, str(e)
+                return stage, error
+            elapsed = round(time.time() - t0, 1)
+            case.stages[name] = {"status": "passed", "summary": result or {}, "attempt": case.attempt,
+                                 "elapsed_s": elapsed}
+            self.store.emit(job.job_id, "stage.completed",
+                            {"stage": name, "summary": result or {}, "elapsed_s": elapsed},
+                            case_id=case.case_id, stage=name)
         return None
 
     async def _rerun_one(self, job: Job, case: Case, from_stage: str):
@@ -618,13 +720,15 @@ class JobManager:
             self.persist_case(case)
             failed = await self._run_chain(job, case, stages)
             case.status = "cancelled" if job.token.cancelled else "failed" if failed else "passed"
-            self.store.emit(job.job_id, "case.completed",
-                            {"status": case.status, "attempt": case.attempt,
-                             "retry_used": case.retry_used}, case_id=case.case_id)
-            self.persist_case(case)
+            self._complete_case(job, case)
             if job.options.get("do_analyze", True) and not job.token.cancelled:
                 await self._stage_analyze(job)
             await self._finish(job)
+        except JobCancelled:
+            await self._finish(job)
+        except asyncio.CancelledError:
+            self._interrupt(job)
+            raise
         except Exception as e:
             job.status = "failed"
             self.store.emit(job.job_id, "job.failed", {"error": str(e)[:300]})
@@ -632,21 +736,24 @@ class JobManager:
         finally:
             self._tasks.pop(job.job_id, None)
 
+    def _interrupt(self, job: Job):
+        for case in job.cases:
+            if case.status in ("running", "pending"):
+                case.status = "interrupted"
+                self._complete_case(job, case)
+        job.status = "interrupted"
+        self.store.emit(job.job_id, "job.interrupted", {})
+        self._persist_job(job)
+
     async def _finish(self, job: Job):
-        total = len(job.cases)
-        passed = sum(1 for c in job.cases if c.status == "passed")
+        counts = {status: sum(c.status == status for c in job.cases)
+                  for status in ("passed", "failed", "cancelled", "interrupted")}
         job.stats = {
-            "total": total, "passed": passed,
-            "failed": total - passed - sum(1 for c in job.cases if c.status == "cancelled"),
+            "total": len(job.cases), **counts,
             "duration_s": round(time.time() - job.created_ts, 1),
             "verdict": job.verdict.get("category", ""),
         }
-        if job.token.cancelled:
-            job.status = "cancelled"
-        elif all(c.status == "passed" for c in job.cases) and job.cases:
-            job.status = "completed"
-        else:
-            job.status = "completed"  # 有失败用例但任务正常收尾（保留现场）
+        job.status = "cancelled" if job.token.cancelled else "completed"
         self.store.emit(job.job_id, "job.completed", {**job.stats, "status": job.status})
         self._persist_job(job)
         self._tasks.pop(job.job_id, None)
@@ -678,6 +785,7 @@ class JobManager:
             "options": job.options, "created_ts": job.created_ts,
             "stats": job.stats, "verdict": job.verdict, "coverage": job.coverage,
             "last_event_id": self.store.last_id,
+            "analysis_status": job.analysis_status, "analysis_error": job.analysis_error,
             "cases": [{
                 "case_id": c.case_id, "name": c.name, "intent": c.intent,
                 "seq": c.seq, "status": c.status, "attempt": c.attempt,
@@ -742,6 +850,11 @@ class JobManager:
             job.stats = params_d.get("stats", {})
             job.verdict = params_d.get("verdict", {})
             job.coverage = params_d.get("coverage", {})
+            job.analysis_status = params_d.get("analysis_status", "passed" if job.verdict else "pending")
+            job.analysis_error = params_d.get("analysis_error", "")
+            if job.analysis_status == "running":
+                job.analysis_status = "interrupted"
+                job.analysis_error = "服务重启，AI 归因中断"
             # 事件回放补 case 级状态
             evs = await self.store.query_events(
                 "SELECT id, ts, job_id, case_id, stage, type, payload FROM events"
@@ -785,8 +898,9 @@ class JobManager:
                         "elapsed_s": p.get("elapsed_s")}
                 elif ev.type == "stage.failed" and ev.case_id in case_map:
                     case_map[ev.case_id].stages[ev.stage or p.get("stage")] = {
-                        "status": p.get("triage") == "cancelled" and "cancelled" or "failed",
-                        "error": p.get("error", ""), "elapsed_s": p.get("elapsed_s")}
+                        "status": p["triage"] if p.get("triage") in ("cancelled", "interrupted") else "failed",
+                        "error": p.get("error", ""), "elapsed_s": p.get("elapsed_s"),
+                        "triage": p.get("triage"), "summary": p.get("summary")}
                 elif ev.type == "case.retry" and ev.case_id in case_map:
                     c = case_map[ev.case_id]
                     self._archive_attempt(c)
@@ -809,7 +923,16 @@ class JobManager:
                 c.ir = None
                 c.npu_report = None
                 c.compare_result = None
-            if job.status in ("running", "paused"):
+            if status in ("running", "paused"):
+                terminal = next((e for e in reversed(evs) if e.type in
+                                 ("job.completed", "job.failed", "job.interrupted",
+                                  "job.submitted", "job.status")), None)
+                if terminal and terminal.type == "job.completed":
+                    job.status = terminal.payload.get("status", "completed")
+                    job.stats = {k: v for k, v in terminal.payload.items() if k != "status"}
+                    self._persist_job(job)
+                    self.jobs[job_id] = job
+                    continue
                 self.store.emit(job_id, "job.interrupted", {})
                 self._write_q_put(
                     "UPDATE jobs SET status='interrupted' WHERE job_id=?", (job_id,))
@@ -819,16 +942,16 @@ class JobManager:
             self.jobs[job_id] = job
 
     async def shutdown(self):
+        tasks = [*self._tasks.values(), *self._analysis_tasks.values()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         for job in self.jobs.values():
             if job.status in ("running", "paused"):
-                job.token.cancel()
-        for t in list(self._tasks.values()):
-            t.cancel()
-        for t in list(self._tasks.values()):
-            try:
-                await asyncio.wait_for(t, timeout=5)
-            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+                self._interrupt(job)
+        if self._db_writes:
+            await asyncio.gather(*self._db_writes, return_exceptions=True)
 
 
 STAGE_OPT = {"generate": "do_convert", "ir_check": "do_convert",

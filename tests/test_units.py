@@ -87,7 +87,7 @@ def test_compare_fail():
 
 def test_compare_mismatch():
     r = compare_arrays(np.zeros(10, np.float32), np.zeros(5, np.float32))
-    assert r["size_mismatch"] is True
+    assert r["size_mismatch"] is True and not r["pass"]
 
 
 # ---------- 分诊 ----------
@@ -195,7 +195,7 @@ async def test_manual_task_runs_configured_pipeline_and_recovers(tmp_path):
     from app.core.runner import Job
 
     class CoverageLLM:
-        async def chat(self, messages):
+        async def chat(self, messages, **_):
             plan = json.loads(messages[-1]["content"])
             assert plan["plan"][0]["task"] == "补测边界"
             return '{"summary":"覆盖部分需求","covered":["最小输入"],"gaps":["最大输入"],"suggestions":[]}'
@@ -279,7 +279,7 @@ async def test_scenario_plan_supplement_and_prompt_history(tmp_path, monkeypatch
     from app.core import runner
 
     class Planner:
-        async def chat(self, messages, on_delta=None):
+        async def chat(self, messages, on_delta=None, **_):
             user = messages[-1]["content"]
             if user.startswith("{"):
                 assert "额外的输入" in json.loads(user)["prompt"]
@@ -423,3 +423,21 @@ async def test_docker_settings_apply_to_new_jobs(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="模型转换"):
         await manager.submit("invalid", {"do_convert": False})
     await asyncio.gather(manager._tasks[first], manager._tasks[second])
+
+
+def test_conv_groups_alias_uses_onnx_group_attribute():
+    from copy import deepcopy
+    from app.dsl.ir2onnx import build_onnx, ConvertError
+
+    ir = deepcopy(GOOD_IR)
+    ir["Model_Inputs"][0]["Shape"] = "1,4,8,8"
+    node = ir["Nodes"][0]
+    node["Inputs"][0]["Shape"] = "1,4,8,8"
+    node["Inputs"][1]["Shape"] = "4,2,3,3"
+    node["Attributes"]["groups"] = 2
+    model, _ = build_onnx(ir)
+    attrs = {item.name: item for item in model.graph.node[0].attribute}
+    assert attrs["group"].i == 2 and "groups" not in attrs
+    node["Attributes"]["group"] = 1
+    with pytest.raises(ConvertError, match="冲突"):
+        build_onnx(ir)

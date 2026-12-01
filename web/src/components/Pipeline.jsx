@@ -11,6 +11,8 @@ export function aggStatus(status) {
     case "failed": return "failed";
     case "running": return "running";
     case "skipped": return "skipped";
+    case "cancelled": return "cancelled";
+    case "interrupted": return "interrupted";
     default: return "pending";
   }
 }
@@ -86,7 +88,7 @@ export function PipelineBar({ planStatus, analyzeStatus, cases, stageList, optio
       <button type="button" class={aggStatus(planStatus)} title={`任务拆解: ${planStatus}`}>
         <span class="no">PLAN</span>
         <span class="name">{STAGE_LABEL.plan}</span>
-        <span class="state">{planStatus === "passed" ? "完成" : planStatus === "running" ? "进行中" : planStatus === "failed" ? "失败" : "等待"}</span>
+        <span class="state">{planStatus === "passed" ? "完成" : planStatus === "running" ? "进行中" : planStatus === "failed" ? "失败" : planStatus === "cancelled" ? "已取消" : planStatus === "interrupted" ? "已中断" : "等待"}</span>
       </button>
       {stageList.map((s) => (
         <button type="button" key={s} class={aggStatus(segState(s))} title={`${STAGE_LABEL[s]}: ${stateText(s)}`}>
@@ -98,7 +100,7 @@ export function PipelineBar({ planStatus, analyzeStatus, cases, stageList, optio
       <button type="button" class={aggStatus(analyzeStatus)} title={`AI 归因: ${analyzeStatus}`}>
         <span class="no">AI</span>
         <span class="name">{STAGE_LABEL.analyze}</span>
-        <span class="state">{analyzeStatus === "passed" ? "完成" : analyzeStatus === "running" ? "进行中" : analyzeStatus === "failed" ? "失败" : "等待"}</span>
+        <span class="state">{analyzeStatus === "passed" ? "完成" : analyzeStatus === "running" ? "进行中" : analyzeStatus === "failed" ? "失败" : analyzeStatus === "cancelled" ? "已取消" : analyzeStatus === "interrupted" ? "已中断" : "等待"}</span>
       </button>
     </div>
   );

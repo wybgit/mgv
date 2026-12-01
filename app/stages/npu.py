@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import onnx
+
 from ..core.runner import Case, Job, JobManager
 from ..tools.mindcmd_adapter import MindcmdTool, ToolError
 
@@ -19,8 +21,9 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
     model = odir / "model.onnx"
     if not model.exists():
         raise FileNotFoundError("model.onnx 不存在（前置 stage 未跑）")
-    input_bins = sorted((odir / "input").glob("*.bin"))
-    if not input_bins:
+    model_inputs = onnx.load(model, load_external_data=False).graph.input
+    input_bins = [odir / "input" / f"{value.name}.bin" for value in model_inputs]
+    if not input_bins or not all(path.is_file() for path in input_bins):
         raise FileNotFoundError("输入 calib bin 不存在")
 
     ndir = cdir / "npu"
@@ -51,7 +54,7 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
     except ToolError as e:
         # suspected_defect 语义：合法 ONNX 被 ATC 拒绝 = 工具链问题现场
         case.last_error = ""
-        raise RuntimeError(f"[{e.status}] {e}") from e
+        raise
     (ndir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
                                       "utf-8")
     case.npu_report = report

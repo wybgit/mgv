@@ -12,7 +12,7 @@ function newJobState() {
     cases: {},           // caseId -> {name,intent,seq,status,attempt,retryUsed,stages:{},logs:[]}
     jobLogs: [],         // job 级事件日志（plan/analyze 的 llm.delta / stage.log）
     caseOrder: [],
-    planStatus: "pending", analyzeStatus: "pending",
+    planStatus: "pending", analyzeStatus: "pending", analysisError: "",
   };
 }
 
@@ -50,13 +50,13 @@ export function applyEvent(ev) {
       break;
     case "job.status":
       j.status = p.status;
-      if (p.clear_verdict) { j.verdict = {}; j.analyzeStatus = "pending"; }
+      if (p.clear_verdict) { j.verdict = {}; j.analyzeStatus = "pending"; j.analysisError = ""; }
       break;
     case "stage.started":
       if (!ev.case_id) {
         const nm = ev.stage || p.stage;
         if (nm === "plan") j.planStatus = "running";
-        if (nm === "analyze") j.analyzeStatus = "running";
+        if (nm === "analyze") { j.analyzeStatus = "running"; j.analysisError = ""; }
         j.jobLogs.push({ kind: "system", text: `▸ ${nm} 开始`, stage: nm });
       } else {
         const c = j.cases[ev.case_id];
@@ -82,12 +82,15 @@ export function applyEvent(ev) {
     case "stage.failed":
       if (!ev.case_id) {
         const nm3 = ev.stage || p.stage;
-        if (nm3 === "plan") j.planStatus = "failed";
-        if (nm3 === "analyze") j.analyzeStatus = "failed";
+        const stopped = ["cancelled", "interrupted"].includes(p.triage) ? p.triage : "failed";
+        if (nm3 === "plan") j.planStatus = stopped;
+        if (nm3 === "analyze") { j.analyzeStatus = stopped; j.analysisError = p.error || ""; }
         j.jobLogs.push({ kind: "error", text: `✗ ${nm3} 失败: ${p.error || ""}`, stage: nm3 });
       } else {
         const c = j.cases[ev.case_id];
-        if (c) c.stages[ev.stage] = { ...(c.stages[ev.stage] || {}), status: "failed", error: p.error, triage: p.triage };
+        const status = ["cancelled", "interrupted"].includes(p.triage) ? p.triage : "failed";
+        if (c) c.stages[ev.stage] = { ...(c.stages[ev.stage] || {}), status, error: p.error,
+          triage: p.triage, summary: p.summary, elapsedS: p.elapsed_s };
       }
       break;
     case "case.created": {
@@ -121,7 +124,7 @@ export function applyEvent(ev) {
         c.attempt = p.attempt;
         c.status = "running";
         c.retryUsed++;
-        c.logs.push({ kind: "system", attempt: c.attempt, stage: c.logs.filter((l) => l.stage).slice(-1)[0]?.stage, text: `— 回炉 第${p.attempt}次（预算剩${p.budget_left}）：${p.error}` });
+        c.logs.push({ kind: "system", attempt: c.attempt, stage: c.logs.filter((l) => l.stage).slice(-1)[0]?.stage, text: `— 自动修复 第${p.attempt}次（预算剩${p.budget_left}）：${p.error}` });
         for (const s of Object.keys(c.stages)) delete c.stages[s];
       }
       break;
@@ -193,7 +196,8 @@ export async function loadSnapshot(jobId) {
     j.caseOrder.push(c.case_id);
   }
   j.planStatus = j.caseOrder.length ? "passed" : (s.status === "loading" ? "running" : "pending");
-  if (s.status === "completed" && s.verdict?.category) j.analyzeStatus = "passed";
+  j.analyzeStatus = s.analysis_status || (s.verdict?.category ? "passed" : "pending");
+  j.analysisError = s.analysis_error || "";
   job.value = j;
   // 全量事件回放：重建 case logs / job logs（cursor 从 0 起，applyEvent 幂等）
   cursor.value = 0;
@@ -216,7 +220,9 @@ export async function loadSnapshot(jobId) {
       };
     }
     job.value = { ...restored, cases, caseOrder: Object.keys(cases), status: s.status,
-      verdict: s.verdict || {}, stats: s.stats || {}, coverage: s.coverage?.case_ids ? s.coverage : null };
+      verdict: s.verdict || {}, stats: s.stats || {}, coverage: s.coverage?.case_ids ? s.coverage : null,
+      analyzeStatus: s.analysis_status || restored.analyzeStatus,
+      analysisError: s.analysis_error || restored.analysisError };
     for (const ev of events) {
       if (ev.id > s.last_event_id) applyEvent(ev);
     }

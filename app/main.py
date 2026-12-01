@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
     await STORE.close()
 
 
-def build_app() -> FastAPI:
+def build_app(web_dist: Path | None = None) -> FastAPI:
     app = FastAPI(title="mgv3", lifespan=lifespan)
 
     from .api.artifacts import create_artifacts_router
@@ -61,7 +61,7 @@ def build_app() -> FastAPI:
     if nd is not None:
         app.mount("/netron", StaticFiles(directory=nd, html=True), name="netron")
 
-    dist = Path(__file__).parent.parent / "web" / "dist"
+    dist = web_dist if web_dist is not None else Path(__file__).parent.parent / "web" / "dist"
     if dist.exists():
         app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from ..core.runner import Case, Job, JobManager
@@ -15,7 +16,7 @@ async def run_onnx_build(mgr: JobManager, job: Job, case: Case) -> dict:
         ir = json.loads((gdir / "ir.json").read_text("utf-8"))
     odir = mgr.case_dir(job, case) / "onnx_build"
     odir.mkdir(parents=True, exist_ok=True)
-    seed = 20261130 + hash(case.case_id) % 100000  # case 级稳定种子
+    seed = int.from_bytes(hashlib.sha256(case.case_id.encode()).digest()[:4], "big")
     try:
         onnx_path = ir2onnx.convert(ir, odir, seed=seed)
     except Exception as e:  # noqa: BLE001

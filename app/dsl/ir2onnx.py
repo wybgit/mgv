@@ -38,7 +38,9 @@ def _shape_list(s) -> list[int]:
     return [int(x) for x in s]
 
 
-def _attrs_to_onnx(attrs: list[dict]):
+def _attrs_to_onnx(attrs: list[dict] | dict | None):
+    if isinstance(attrs, dict):
+        return dict(attrs)
     out = {}
     for a in attrs or []:
         name, val = a["Name"], a.get("Value")
@@ -60,6 +62,16 @@ def _attrs_to_onnx(attrs: list[dict]):
         else:
             out[name] = val
     return out
+
+
+def _node_attributes(node: dict) -> dict:
+    attrs = _attrs_to_onnx(node.get("Attributes"))
+    if node["Op_Type"] == "Conv" and "groups" in attrs:
+        groups = attrs.pop("groups")
+        if "group" in attrs and attrs["group"] != groups:
+            raise ConvertError(f"{node['Node_Name']}(Conv): group 和 groups 的值冲突")
+        attrs["group"] = groups
+    return attrs
 
 
 # ---------- 形状推断（前向，仅覆盖白名单常见算子） ----------
@@ -114,10 +126,11 @@ def _infer_shapes(ir: dict) -> dict[str, list[int]]:
                     raise ConvertError(f"{nn}(Conv): 输入须 NCHW 4 维，得到 {x}")
                 if len(w) != 4:
                     raise ConvertError(f"{nn}(Conv): 权重须 OIHW 4 维，得到 {w}")
-                if x[1] != w[1]:
+                attrs = _node_attributes(node)
+                group = attrs.get("group", 1)
+                if not isinstance(group, int) or group <= 0 or x[1] != w[1] * group or w[0] % group:
                     raise ConvertError(
-                        f"{nn}(Conv): 输入通道 {x[1]} 与权重 Cin {w[1]} 不符")
-                attrs = _attrs_to_onnx(node.get("Attributes"))
+                        f"{nn}(Conv): 输入通道 {x[1]}、权重形状 {w} 与 group={group} 不匹配")
                 k = attrs.get("kernel_shape") or w[2:4]
                 if w[2] != k[0] or w[3] != k[1]:
                     raise ConvertError(f"{nn}(Conv): kernel_shape {k} 与权重 {w[2:4]} 不符")
@@ -215,7 +228,7 @@ def build_onnx(ir: dict, seed: int = 0) -> tuple[onnx.ModelProto, dict]:
         outs = [t["Name"] for t in node["Outputs"]]
         nodes.append(helper.make_node(
             node["Op_Type"], ins, outs, name=node["Node_Name"],
-            **_attrs_to_onnx(node.get("Attributes"))))
+            **_node_attributes(node)))
     _infer_shapes(ir)  # 抛 ConvertError
 
     graph_inputs = [

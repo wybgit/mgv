@@ -105,6 +105,7 @@ class EventStore:
 
     async def close(self) -> None:
         if self._writer_task:
+            await self._write_q.join()
             self._writer_task.cancel()
             try:
                 await self._writer_task
@@ -121,20 +122,21 @@ class EventStore:
         while True:
             ev = await self._write_q.get()
             try:
-                await self._db.execute(
+                async with self._db.execute(
                     "INSERT INTO events(ts, job_id, case_id, stage, type, payload)"
                     " VALUES(?,?,?,?,?,?)",
                     (ev.ts, ev.job_id, ev.case_id, ev.stage, ev.type,
                      json.dumps(ev.payload, ensure_ascii=False)),
-                )
+                ) as inserted:
+                    ev.id = inserted.lastrowid
                 await self._db.commit()
-                row = await self._db.execute("SELECT last_insert_rowid()")
-                ev.id = (await row.fetchone())[0]
                 self._last_id = ev.id
                 self._fanout(ev)
             except Exception:  # noqa: BLE001 — writer 不允许死亡
                 import traceback
                 traceback.print_exc()
+            finally:
+                self._write_q.task_done()
 
     def _fanout(self, ev: Event) -> None:
         for sub in list(self._subs):

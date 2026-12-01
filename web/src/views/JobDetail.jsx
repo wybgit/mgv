@@ -22,10 +22,7 @@ export function JobDetail({ id }) {
   const rows = caseRows.value;
   const [task, setTask] = useState("");
   const [query, setQuery] = useState("");
-  const [showForm, setShowForm] = useState(false);
-  const [name, setName] = useState("");
-  const [intent, setIntent] = useState("");
-  const [busy, setBusy] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const taskNames = [...new Set(rows.map((c) => c.task || c.name))];
   const visible = rows.filter((c) => (!task || (c.task || c.name) === task)
@@ -35,29 +32,18 @@ export function JobDetail({ id }) {
     && coverage.case_ids.every((id, i) => id === rows[i].caseId);
   const executing = ["running", "paused"].includes(j.status);
 
-  const updatePlan = async (action, body) => {
-    setBusy(action);
+  const analyzeCoverage = async () => {
+    setBusy(true);
     setError("");
     try {
-      const r = await fetch('/api/jobs/' + id + '/' + action, {
-        method: "POST",
-        ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-      });
+      const r = await fetch("/api/jobs/" + id + "/coverage", { method: "POST" });
       const result = await r.json();
-      if (!r.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请检查输入后重试");
-      if (action === "tasks") {
-        setShowForm(false);
-        setName("");
-        setIntent("");
-        setTask("");
-        setQuery("");
-      } else if (job.value.jobId === id) {
-        job.value = { ...job.value, coverage: result };
-      }
+      if (!r.ok) throw new Error(typeof result.detail === "string" ? result.detail : "完备度分析失败");
+      if (job.value.jobId === id) job.value = { ...job.value, coverage: result };
     } catch (e) {
       setError(e.message || "操作失败");
     } finally {
-      setBusy("");
+      setBusy(false);
     }
   };
 
@@ -113,7 +99,7 @@ export function JobDetail({ id }) {
             {j.options?.scenarios?.map((scenario) => <span class="chip static" key={scenario.id}>{scenario.name}</span>)}
             {j.options?.docker_image && <span class="chip static">镜像 · {j.options.docker_image}</span>}
             {j.options?.soc && <span class="chip static">SoC 记录 · {j.options.soc}</span>}
-            {j.options?.retry_budget != null && <span class="chip static">回炉预算: {j.options.retry_budget}</span>}
+            {j.options?.retry_budget != null && <span class="chip static">自动修复上限 · {j.options.retry_budget} 次/用例</span>}
           </span>
         </div>
       </div>
@@ -125,9 +111,7 @@ export function JobDetail({ id }) {
           <h2>任务拆解</h2>
           <div class="head-actions">
             <button type="button" class="btn" disabled={!rows.length || !!busy}
-              onClick={() => updatePlan("coverage")}>{busy === "coverage" ? "分析中…" : "分析任务完备度"}</button>
-            <button type="button" class="btn primary" disabled={executing || !!busy}
-              aria-expanded={showForm} onClick={() => setShowForm(!showForm)}>添加子任务</button>
+              onClick={analyzeCoverage}>{busy ? "分析中…" : "分析任务完备度"}</button>
           </div>
         </div>
         {taskNames.length > 0 && (
@@ -138,19 +122,6 @@ export function JobDetail({ id }) {
                 onClick={() => setTask(name)}>{name}</button>
             ))}
           </div>
-        )}
-        {showForm && (
-          <form class="task-form" onSubmit={(e) => {
-            e.preventDefault();
-            updatePlan("tasks", { name: name.trim(), intent: intent.trim() });
-          }}>
-            <label>子任务名称<input required maxLength={100} value={name} onInput={(e) => setName(e.target.value)} /></label>
-            <label>验证目标与参数<textarea required maxLength={4000} rows={3}
-              value={intent} onInput={(e) => setIntent(e.target.value)} /></label>
-            <button class="btn primary" disabled={!name.trim() || !intent.trim() || executing || !!busy}>
-              {busy === "tasks" ? "提交中…" : "添加并执行用例"}
-            </button>
-          </form>
         )}
         {error && <div class="err" role="alert">{error}</div>}
         {coverage && (
@@ -169,7 +140,7 @@ export function JobDetail({ id }) {
         )}
       </section>
 
-      <CaseSupplement jobId={id} executing={executing} onApplied={() => { setTask(""); setQuery(""); }} />
+      <CaseSupplement jobId={id} scenarios={j.options?.scenarios || []} executing={executing || j.analyzeStatus === "running"} onApplied={() => { setTask(""); setQuery(""); }} />
 
       <div class="section-actions case-list-head">
         <h2>用例列表 <span class="dim">{visible.length} / {rows.length}</span></h2>
@@ -180,7 +151,7 @@ export function JobDetail({ id }) {
         <table class="jobs-table case-list">
           <thead>
             <tr>
-              <th>用例名称</th><th>所属子任务</th><th>验证意图</th>
+              <th scope="col">用例名称</th><th scope="col">所属子任务</th><th scope="col">验证意图</th>
             </tr>
           </thead>
           <tbody>

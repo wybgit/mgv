@@ -104,8 +104,11 @@ def ir_to_dot(ir: dict, *, compact: bool = False) -> str:
         name = node.get("Node_Name", "?")
         op = node.get("Op_Type", "?")
         color = PALETTE.get(op, "#57677c")
-        attrs = [f"{a.get('Name')}={a.get('Value')}"
-                 for a in (node.get("Attributes") or []) if a.get("Value") is not None]
+        raw_attrs = node.get("Attributes") or []
+        pairs = raw_attrs.items() if isinstance(raw_attrs, dict) else (
+            (a.get("Name"), a.get("Value")) for a in raw_attrs
+        )
+        attrs = [f"{key}={value}" for key, value in pairs if value is not None]
         label = f"{op}\n{name}"
         if attrs and not compact:
             label += "\n" + "\n".join(attrs)

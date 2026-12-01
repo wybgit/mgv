@@ -15,6 +15,10 @@ from .jobs import create_jobs_router  # noqa: F401 — re-export 用
 MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 
 
+def _preview_values(values: np.ndarray) -> list[float | None]:
+    return [float(value) if np.isfinite(value) else None for value in values]
+
+
 def create_artifacts_router() -> APIRouter:
     r = APIRouter()
 
@@ -37,11 +41,14 @@ def create_artifacts_router() -> APIRouter:
         suffix = f.suffix.lower()
         if suffix == ".npy":
             arr = np.load(f, allow_pickle=False)
+            flat = arr.ravel()
+            finite = flat[np.isfinite(flat)]
             stats = {
                 "shape": list(arr.shape), "dtype": str(arr.dtype),
-                "min": float(arr.min()), "max": float(arr.max()),
-                "mean": float(arr.mean()),
-                "head16": [float(x) for x in arr.flatten()[:16]],
+                "min": float(finite.min()) if finite.size else None,
+                "max": float(finite.max()) if finite.size else None,
+                "mean": float(finite.mean(dtype=np.float64)) if finite.size else None,
+                "head16": _preview_values(flat[:16]),
             }
             return {"kind": "npy", **stats}
         if suffix == ".json":
@@ -61,7 +68,7 @@ def create_artifacts_router() -> APIRouter:
             if size % 4 == 0:
                 arr = np.fromfile(f, dtype=np.float32, count=min(size // 4, 64))
                 return {"kind": "bin-f32", "size": size,
-                        "head": [float(x) for x in arr]}
+                        "head": _preview_values(arr)}
             return {"kind": "bin", "size": size}
         return FileResponse(f)  # om/未知类型直接下载
 

@@ -11,12 +11,14 @@ def compare_arrays(golden: np.ndarray, actual: np.ndarray,
                    threshold: float = COSINE_THRESHOLD) -> dict:
     g = np.asarray(golden, dtype=np.float64).ravel()
     a = np.asarray(actual, dtype=np.float64).ravel()
-    if g.shape != a.shape:
-        prod = min(g.size, a.size)  # 尺寸不匹配时截断比对本工具如实记录
-        g, a = g[:prod], a[:prod]
-        size_mismatch = True
-    else:
-        size_mismatch = False
+    size_mismatch = g.shape != a.shape
+    valid = not size_mismatch and g.size > 0 and bool(np.isfinite(g).all() and np.isfinite(a).all())
+    if not valid:
+        reason = "size_mismatch" if size_mismatch else "empty_output" if not g.size else "nonfinite"
+        return {"pass": False, "threshold": threshold, "cosine": None,
+                "size_mismatch": size_mismatch, "reason": reason,
+                "golden_values": int(g.size), "actual_values": int(a.size),
+                "max_abs": None, "p95_abs": None, "top5": []}
 
     gn, an = np.linalg.norm(g), np.linalg.norm(a)
     cosine = float(np.dot(g, a) / (gn * an)) if gn > 0 and an > 0 else \

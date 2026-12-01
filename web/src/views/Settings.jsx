@@ -8,7 +8,7 @@ const SECTIONS = [
   { key: "verify", title: "验证执行", fields: [
     ["do_convert", "模型转换", "check"], ["do_golden", "golden 推理", "check"],
     ["do_atc", "NPU 编译", "check"], ["do_funcsim", "指令仿真", "check"],
-    ["do_analyze", "综合分析(默认开)", "check"], ["retry_budget", "失败重试次数", "number"],
+    ["do_analyze", "执行结束后自动 AI 归因", "check"], ["retry_budget", "每个用例的自动修复次数", "number"],
   ]},
   { key: "pools", title: "并发池", fields: [
     ["llm_concurrency", "LLM 并发", "number"], ["docker_concurrency", "Docker 并发", "number"],

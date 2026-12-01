@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 
-export function CaseSupplement({ jobId, executing, onApplied }) {
+export function CaseSupplement({ jobId, scenarios, executing, onApplied }) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [preview, setPreview] = useState(null);
@@ -43,16 +43,17 @@ export function CaseSupplement({ jobId, executing, onApplied }) {
       <div class="section-actions">
         <h2>用例补充</h2>
         <button type="button" class="btn" aria-expanded={open} disabled={executing && !open}
-          onClick={() => setOpen(!open)}>{open ? "收起" : "补充用例"}</button>
+          onClick={() => setOpen(!open)}>{open ? "收起" : "添加子任务"}</button>
       </div>
       {open && (
         <>
+          {scenarios.length > 0 && <p class="dim">沿用测试场景 · {scenarios.map((scenario) => scenario.name).join("、")}</p>}
           <form class="task-form" onSubmit={(e) => {
             e.preventDefault();
             request("preview", { prompt: prompt.trim() });
           }}>
-            <label>补充 Prompt<textarea rows={3} maxLength={12000} required
-              placeholder="例如：补测不同输入通道数，以及步长大于 1 时的合法边界"
+            <label>新增用例描述<textarea rows={3} maxLength={12000} required
+              placeholder="例如：沿用当前卷积结构，补测通道数为 1 和步长为 2 的用例"
               value={prompt} disabled={!!busy} onInput={(e) => {
                 setPrompt(e.target.value);
                 setPreview(null);
