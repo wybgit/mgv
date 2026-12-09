@@ -1,5 +1,6 @@
 """全局设置：data/settings.json 持久化，优先级 提交参数 > 设置页 > 默认。"""
 
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,11 @@ DEFAULTS = {
         "soc": "Hi3519DV500",
         "compile_mode": "wrapper",
         "native_args": "",
+        "profiles": {
+            "Hi3516CV610": {"image": "mgv/qiankunbp-svp:5.0.3.17", "precision": {}},
+            "Hi3519DV500": {"image": "swr.cn-north-4.myhuaweicloud.com/hi_spark/qiankunbp:2.1.0-atc-mindcmd",
+                            "precision": {}},
+        },
     },
     "pools": {"llm_concurrency": 4, "docker_concurrency": 2},
 }
@@ -52,17 +58,34 @@ def _deep_merge(base: dict, override: dict) -> dict:
 def load_settings() -> dict:
     if SETTINGS_FILE.exists():
         try:
-            return _deep_merge(DEFAULTS, json.loads(SETTINGS_FILE.read_text("utf-8")))
+            return _deep_merge(deepcopy(DEFAULTS), json.loads(SETTINGS_FILE.read_text("utf-8")))
         except (json.JSONDecodeError, OSError):
             pass
-    return json.loads(json.dumps(DEFAULTS))
+    return deepcopy(DEFAULTS)
 
 
 def save_settings(cfg: dict) -> dict:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     merged = _deep_merge(load_settings(), cfg)
-    SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), "utf-8")
+    for target, profile in cfg.get("npu", {}).get("profiles", {}).items():
+        if "precision" in profile:
+            merged["npu"]["profiles"][target]["precision"] = profile["precision"]
+    write_json(SETTINGS_FILE, merged)
     return merged
+
+
+def write_json(path: Path, value) -> None:
+    from tempfile import NamedTemporaryFile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def load_api_key() -> str:

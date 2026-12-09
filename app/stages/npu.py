@@ -9,10 +9,30 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import onnx
 
 from ..core.runner import Case, Job, JobManager
-from ..tools.mindcmd_adapter import MindcmdTool, ToolError
+from ..harness.target import target_evidence
+from ..tools.mindcmd_adapter import ToolError
+
+
+def _validate_input_pair(binary: Path) -> None:
+    reference = binary.with_suffix(".npy")
+    try:
+        values = np.load(reference, allow_pickle=False, mmap_mode="r")
+        if values.dtype != np.dtype("<f4") or not values.flags.c_contiguous:
+            raise ValueError("参考输入须为连续的 FP32 张量")
+        if binary.stat().st_size != values.nbytes:
+            raise ValueError("BIN 长度与 Golden 张量不一致")
+        expected = memoryview(values).cast("B")
+        with binary.open("rb") as stream:
+            block = 1024 * 1024
+            for offset in range(0, len(expected), block):
+                if stream.read(block) != expected[offset:offset + block]:
+                    raise ValueError("BIN 与 Golden 的 NPY 数值不一致")
+    except (OSError, ValueError, TypeError, EOFError) as exc:
+        raise ToolError("environment_error", f"输入 {binary.stem} 未满足 MindCmd 输入约定：{exc}") from exc
 
 
 async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
@@ -21,10 +41,18 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
     model = odir / "model.onnx"
     if not model.exists():
         raise FileNotFoundError("model.onnx 不存在（前置 stage 未跑）")
-    model_inputs = onnx.load(model, load_external_data=False).graph.input
-    input_bins = [odir / "input" / f"{value.name}.bin" for value in model_inputs]
+    graph = onnx.load(model, load_external_data=False).graph
+    initializers = {item.name for item in graph.initializer}
+    initializers.update(item.values.name for item in graph.sparse_initializer)
+    inputs = [value for value in graph.input if value.name not in initializers]
+    for value in inputs:
+        if value.type.tensor_type.elem_type != onnx.TensorProto.FLOAT:
+            raise ToolError("environment_error", f"输入 {value.name} 不是 FP32，当前 MindCmd 一键流程仅传递 FP32 输入")
+    input_bins = [odir / "input" / f"{value.name}.bin" for value in inputs]
     if not input_bins or not all(path.is_file() for path in input_bins):
         raise FileNotFoundError("输入 calib bin 不存在")
+    for binary in input_bins:
+        _validate_input_pair(binary)
 
     ndir = cdir / "npu"
     ndir.mkdir(parents=True, exist_ok=True)
@@ -46,21 +74,39 @@ async def run_atc_compile(mgr: JobManager, job: Job, case: Case) -> dict:
                        {"line": line, "level": "info"},
                        case_id=case.case_id, stage="atc_compile")
 
+    requested = job.options.get("soc", "Hi3519DV500")
+    enforce_target = bool(job.options.get("harness") or job.options.get("strict_soc"))
+
+    def attest():
+        evidence = target_evidence(ndir / "oneclick.log", requested)
+        (ndir / "target.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), "utf-8")
+        return evidence
+
+    def require_match(evidence):
+        if enforce_target and evidence["target_attestation"] != "match":
+            actual = ", ".join(evidence["observed_targets"]) or "日志未记录"
+            raise ToolError("environment_error", f"ATC 实际目标与配置不符或无法核验：要求 {requested}，实际 {actual}")
+
     try:
         report = await tool.compile_and_sim(
             mount_dir / "model.onnx", input_bins, ndir,
-            soc=job.options.get("soc", "Hi3519DV500"),
-            token=job.token, on_log=on_log, image=job.options.get("docker_image"))
-    except ToolError as e:
-        # suspected_defect 语义：合法 ONNX 被 ATC 拒绝 = 工具链问题现场
+            soc=requested, token=job.token, on_log=on_log,
+            image=job.options.get("docker_image_id") or job.options.get("docker_image"))
+    except ToolError as exc:
         case.last_error = ""
+        evidence = attest()
+        if exc.status != "environment_error":
+            require_match(evidence)
         raise
-    (ndir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                                      "utf-8")
+    evidence = attest()
+    report.update(evidence)
+    report["image"] = job.options.get("docker_image") or report.get("image")
+    (ndir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
+    require_match(evidence)
     case.npu_report = report
     return {"om_kb": round(report["om_bytes"] / 1024, 1),
             "soc": report["soc"], "image": report.get("image"),
-            "image_id": report.get("image_id")}
+            "image_id": report.get("image_id"), **evidence}
 
 
 async def run_funcsim(mgr: JobManager, job: Job, case: Case) -> dict:
@@ -73,7 +119,6 @@ async def run_funcsim(mgr: JobManager, job: Job, case: Case) -> dict:
         else:
             raise FileNotFoundError("npu report 不存在（atc_compile 未跑）")
     sim = Path(report["sim_dump"])
-    import numpy as np
     arr = np.fromfile(sim, dtype=np.float32)
     return {"sim_dump": sim.name, "values": int(arr.size),
             "absmax": float(np.abs(arr).max()) if arr.size else 0.0}

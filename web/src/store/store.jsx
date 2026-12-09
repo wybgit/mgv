@@ -1,4 +1,4 @@
-import { signal, computed } from "@preact/signals";
+import { batch, signal, computed } from "@preact/signals";
 
 /** 事件幂等 reducer 状态树。cursor = 已应用的最大事件 id。 */
 
@@ -8,7 +8,7 @@ const JOB_STAGES = ["plan", "analyze"];
 function newJobState() {
   return {
     jobId: "", prompt: "", status: "loading", options: {}, createdTs: 0,
-    stats: {}, verdict: {}, coverage: null,
+    stats: {}, verdict: {}, coverage: null, harnessProgress: {}, executionError: "",
     cases: {},           // caseId -> {name,intent,seq,status,attempt,retryUsed,stages:{},logs:[]}
     jobLogs: [],         // job 级事件日志（plan/analyze 的 llm.delta / stage.log）
     caseOrder: [],
@@ -18,8 +18,7 @@ function newJobState() {
 
 export const job = signal(newJobState());
 export const cursor = signal(0);
-export const connected = signal(false);
-export const jobsList = signal([]);
+export const eventConnection = signal("idle");
 
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 function cleanLogText(t) {
@@ -50,7 +49,7 @@ export function applyEvent(ev) {
       break;
     case "job.status":
       j.status = p.status;
-      if (p.clear_verdict) { j.verdict = {}; j.analyzeStatus = "pending"; j.analysisError = ""; }
+      if (p.clear_verdict) { j.verdict = {}; j.analyzeStatus = "pending"; j.analysisError = ""; j.executionError = ""; }
       break;
     case "stage.started":
       if (!ev.case_id) {
@@ -97,7 +96,7 @@ export function applyEvent(ev) {
       if (!j.cases[ev.case_id]) j.caseOrder.push(ev.case_id);
       j.cases[ev.case_id] = {
         caseId: ev.case_id, name: p.name, intent: p.intent, seq: p.seq, task: p.task, scenario: p.scenario,
-        prompt: p.rebuild_prompt || p.intent, history: {},
+        prompt: p.rebuild_prompt || p.intent, history: {}, harnessRound: p.harness_round,
         status: "pending", attempt: 0, retryUsed: 0, stages: {}, logs: [],
       };
       break;
@@ -148,6 +147,12 @@ export function applyEvent(ev) {
       else j.jobLogs.push(line);
       break;
     }
+    case "harness.extended":
+      j.options = { ...j.options, harness: p.campaign };
+      break;
+    case "harness.progress":
+      j.harnessProgress = p;
+      break;
     case "job.coverage":
       j.coverage = p;
       break;
@@ -163,102 +168,117 @@ export function applyEvent(ev) {
       break;
     case "job.failed":
       j.status = "failed";
+      j.executionError = p.error || "";
       break;
   }
   job.value = { ...j };
 }
 
-/** 快照对齐：拉快照定状态骨架，再从 0 全量回放事件补日志，最后订阅增量。 */
-export async function loadSnapshot(jobId) {
-  const r = await fetch(`/api/jobs/${jobId}`);
-  if (job.value.jobId !== jobId) return;
-  if (!r.ok) {
+function snapshotCases(cases, previous) {
+  return Object.fromEntries(cases.map((c) => [c.case_id, {
+    caseId: c.case_id, name: c.name, intent: c.intent, seq: c.seq, task: c.task, scenario: c.scenario,
+    prompt: c.rebuild_prompt || c.intent, history: c.history || {}, harnessRound: c.harness_round,
+    status: c.status, attempt: c.attempt, retryUsed: c.retry_used,
+    stages: c.stages || {}, logs: previous?.[c.case_id]?.logs || [],
+  }]));
+}
+
+/** Load current state first, then rebuild available log history from its events. */
+export async function loadSnapshot(jobId, signal) {
+  const valid = () => !signal.aborted && job.value.jobId === jobId;
+  const r = await fetch("/api/jobs/" + encodeURIComponent(jobId), { signal });
+  if (!valid()) return null;
+  if (r.status === 404) {
     job.value = { ...newJobState(), jobId, status: "notfound" };
-    return;
+    return null;
   }
+  if (!r.ok) throw new Error("任务数据加载失败");
   const s = await r.json();
-  if (job.value.jobId !== jobId) return;
-  const j = { ...newJobState(), jobId };
-  j.prompt = s.prompt; j.status = s.status;
-  j.options = s.options || {}; j.stats = s.stats || {}; j.verdict = s.verdict || {};
-  j.coverage = s.coverage?.case_ids ? s.coverage : null;
-  j.caseOrder = [];
-  j.cases = {};
-  for (const c of s.cases || []) {
-    const stages = {};
-    for (const [name, info] of Object.entries(c.stages || {})) stages[name] = info;
-    j.cases[c.case_id] = {
-      caseId: c.case_id, name: c.name, intent: c.intent, seq: c.seq, task: c.task, scenario: c.scenario,
-        prompt: c.rebuild_prompt || c.intent, history: c.history || {},
-      status: c.status, attempt: c.attempt, retryUsed: c.retry_used,
-      stages, logs: [],
-    };
-    j.caseOrder.push(c.case_id);
-  }
-  j.planStatus = j.caseOrder.length ? "passed" : (s.status === "loading" ? "running" : "pending");
-  j.analyzeStatus = s.analysis_status || (s.verdict?.category ? "passed" : "pending");
-  j.analysisError = s.analysis_error || "";
-  job.value = j;
-  // 全量事件回放：重建 case logs / job logs（cursor 从 0 起，applyEvent 幂等）
-  cursor.value = 0;
-  const er = await fetch(`/api/events/replay?job_id=${encodeURIComponent(jobId)}`);
-  if (er.ok) {
-    const events = await er.json();
-    if (job.value.jobId !== jobId) return;
-    job.value = { ...job.value, cases: {}, caseOrder: [] };
-    for (const ev of events) {
-      if (ev.id <= s.last_event_id) applyEvent(ev);
-    }
-    const restored = job.value;
-    const cases = {};
-    for (const c of s.cases || []) {
-      cases[c.case_id] = {
-        caseId: c.case_id, name: c.name, intent: c.intent, seq: c.seq, task: c.task, scenario: c.scenario,
-        prompt: c.rebuild_prompt || c.intent, history: c.history || {},
-        status: c.status, attempt: c.attempt, retryUsed: c.retry_used, stages: c.stages || {},
-        logs: restored.cases[c.case_id]?.logs || [],
-      };
-    }
-    job.value = { ...restored, cases, caseOrder: Object.keys(cases), status: s.status,
-      verdict: s.verdict || {}, stats: s.stats || {}, coverage: s.coverage?.case_ids ? s.coverage : null,
-      analyzeStatus: s.analysis_status || restored.analyzeStatus,
-      analysisError: s.analysis_error || restored.analysisError };
-    for (const ev of events) {
-      if (ev.id > s.last_event_id) applyEvent(ev);
-    }
+  if (!valid()) return null;
+  const cases = s.cases || [];
+  const previous = job.value;
+  const snapshot = {
+    ...newJobState(), jobId,
+    prompt: s.prompt, status: s.status, options: s.options || {}, stats: s.stats || {}, verdict: s.verdict || {},
+    coverage: s.coverage?.case_ids ? s.coverage : null, harnessProgress: s.harness_progress || {},
+    cases: snapshotCases(cases, previous.cases), caseOrder: cases.map((c) => c.case_id),
+    jobLogs: previous.jobLogs, planStatus: cases.length ? "passed" : previous.planStatus,
+    analyzeStatus: s.analysis_status || (s.verdict?.category ? "passed" : "pending"),
+    analysisError: s.analysis_error || "", executionError: s.execution_error || "",
+  };
+  job.value = snapshot;
+  const snapshotId = s.last_event_id ?? 0;
+  cursor.value = snapshotId;
+
+  try {
+    const replay = await fetch("/api/events/replay?job_id=" + encodeURIComponent(jobId), { signal });
+    if (!replay.ok) throw new Error("历史日志加载失败");
+    const events = await replay.json();
+    if (!valid()) return null;
+    if (!Array.isArray(events)) throw new Error("历史日志格式错误");
+    batch(() => {
+      cursor.value = 0;
+      job.value = { ...newJobState(), jobId };
+      for (const event of events) {
+        if (event.id <= snapshotId) applyEvent(event);
+      }
+      const history = job.value;
+      job.value = { ...snapshot, jobLogs: history.jobLogs,
+        executionError: snapshot.status === "failed" ? snapshot.executionError || history.executionError : "",
+        planStatus: history.planStatus === "pending" ? snapshot.planStatus : history.planStatus,
+        cases: snapshotCases(cases, history.cases) };
+      cursor.value = snapshotId;
+      for (const event of events) {
+        if (event.id > snapshotId) applyEvent(event);
+      }
+    });
+    return { historyError: false };
+  } catch {
+    if (!valid()) return null;
+    batch(() => { job.value = snapshot; cursor.value = snapshotId; });
+    return { historyError: true };
   }
 }
 
-/** SSE 订阅：断线退避重连带 since。 */
-let es = null;
+let source = null;
 let reconnectTimer;
+let subscription = 0;
+
 export function subscribeEvents(jobId) {
   disconnect();
+  const generation = subscription;
   const open = () => {
-    const url = `/api/events?job_id=${encodeURIComponent(jobId)}&since=${cursor.value}`;
-    es = new EventSource(url);
-    es.onopen = () => { connected.value = true; };
-    es.onmessage = (m) => {
-      try { applyEvent(JSON.parse(m.data)); } catch { /* 忽略坏帧 */ }
+    if (subscription !== generation || job.value.jobId !== jobId) return;
+    const url = "/api/events?job_id=" + encodeURIComponent(jobId) + "&since=" + cursor.value;
+    const stream = new EventSource(url);
+    source = stream;
+    stream.onopen = () => {
+      if (source === stream) eventConnection.value = "connected";
     };
-    es.onerror = () => {
-      connected.value = false;
-      es && es.close();
-      reconnectTimer = setTimeout(open, 3000); // 退避重连，cursor 保证无损
+    stream.onmessage = (message) => {
+      if (source !== stream) return;
+      try {
+        const event = JSON.parse(message.data);
+        if (event.job_id === jobId) applyEvent(event);
+      } catch { /* malformed event */ }
+    };
+    stream.onerror = () => {
+      if (source !== stream) return;
+      stream.close();
+      source = null;
+      eventConnection.value = "reconnecting";
+      reconnectTimer = setTimeout(open, 3000);
     };
   };
   open();
 }
 
 export function disconnect() {
+  subscription++;
   clearTimeout(reconnectTimer);
-  if (es) { es.close(); es = null; }
-  connected.value = false;
-}
-
-export async function refreshJobsList() {
-  const r = await fetch("/api/jobs");
-  if (r.ok) jobsList.value = await r.json();
+  source?.close();
+  source = null;
+  eventConnection.value = "idle";
 }
 
 export const caseRows = computed(() => {

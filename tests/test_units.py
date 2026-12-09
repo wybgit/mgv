@@ -90,6 +90,28 @@ def test_compare_mismatch():
     assert r["size_mismatch"] is True and not r["pass"]
 
 
+def test_compare_applies_elementwise_tolerance_even_when_cosine_passes():
+    golden = np.array([0.0, 100.0])
+    actual = np.array([0.02, 102.0])
+    assert compare_arrays(golden, actual)["pass"]
+    strict = compare_arrays(golden, actual, atol=0.01, rtol=0.03)
+    assert strict["cosine"] > 0.999 and not strict["pass"]
+    assert strict["values_over_tolerance"] == 1
+    assert strict["reason"] == "elementwise_tolerance"
+    assert compare_arrays(golden, actual, atol=0.02, rtol=0.03)["pass"]
+    assert compare_arrays(golden, golden, threshold=1)["pass"]
+
+
+@pytest.mark.parametrize(("golden", "actual", "reason"), [
+    ([float("nan")], [0.0], "nonfinite"), ([0.0], [float("inf")], "nonfinite"),
+    ([], [], "empty_output"), ([0.0, 1.0], [0.0], "size_mismatch"),
+])
+def test_compare_rejects_invalid_data_before_evaluating_rules(golden, actual, reason):
+    result = compare_arrays(np.array(golden), np.array(actual), atol=0.1)
+    assert not result["pass"] and result["reason"] == reason
+    assert result["values_over_tolerance"] is None
+
+
 # ---------- 分诊 ----------
 def test_triage_mapping():
     gen = next(s for s in CASE_STAGES if s["name"] == "generate")
@@ -420,7 +442,7 @@ async def test_docker_settings_apply_to_new_jobs(tmp_path, monkeypatch):
     assert manager.jobs[second].options["docker_image"] == image
     with pytest.raises(ValueError, match="指令仿真"):
         await manager.submit("invalid", {"do_atc": False, "do_funcsim": True})
-    with pytest.raises(ValueError, match="模型转换"):
+    with pytest.raises(ValueError, match="生成 ONNX"):
         await manager.submit("invalid", {"do_convert": False})
     await asyncio.gather(manager._tasks[first], manager._tasks[second])
 
@@ -441,3 +463,86 @@ def test_conv_groups_alias_uses_onnx_group_attribute():
     node["Attributes"]["group"] = 1
     with pytest.raises(ConvertError, match="冲突"):
         build_onnx(ir)
+
+
+def test_offline_initializer_is_not_sampled_or_overridden(tmp_path):
+    from copy import deepcopy
+    import onnx
+    from app.dsl.golden import run_golden
+    from app.dsl.ir2onnx import convert
+
+    ir = deepcopy(GOOD_IR)
+    weights = ir["Nodes"][0]["Inputs"][1]
+    weights["Data_Value"] = 1.0
+    ir["Model_Inputs"].append(weights.copy())
+    model_path = convert(ir, tmp_path)
+    model = onnx.load(model_path)
+    assert [item.name for item in model.graph.input] == ["X"]
+    assert {path.name for path in (tmp_path / "input").iterdir()} == {"X.npy", "X.bin"}
+
+    # Older models allowed a caller to override W through a duplicate input.
+    model.graph.input.append(onnx.helper.make_tensor_value_info("W", onnx.TensorProto.FLOAT, [4, 3, 3, 3]))
+    onnx.save(model, model_path)
+    inputs = {"X": np.ones((1, 3, 8, 8), dtype=np.float32), "W": np.zeros((4, 3, 3, 3), dtype=np.float32)}
+    outputs = run_golden(model_path, inputs, tmp_path / "golden")
+    assert outputs["Y"][0, 0, 4, 4] == 27
+
+    import onnxruntime as ort
+    from app.stages.reference_diagnostics import initializer_finding
+    settings = ort.SessionOptions()
+    settings.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    historical, = ort.InferenceSession(str(model_path), settings, providers=["CPUExecutionProvider"]).run(None, inputs)
+    historical_artifacts = {"golden/Y.npy": historical, **{
+        f"onnx_build/input/{name}.npy": value for name, value in inputs.items()
+    }}
+    evidence = initializer_finding(model_path.read_bytes(), historical_artifacts.get, ["Y"])
+    assert evidence["code"] == "initializer_override_confirmed"
+
+
+def test_reference_diagnostics_identify_zero_tolerance():
+    from app.stages.reference_diagnostics import zero_tolerance_findings
+
+    result = {"reason": "elementwise_tolerance", "cosine": 0.999998, "threshold": 0.95,
+              "max_abs": 0.000485, "values_over_tolerance": 12, "atol": 0, "rtol": 0}
+    findings = list(zero_tolerance_findings({"tensors": {"Y": result}}))
+    assert findings[0]["code"] == "exact_tolerance" and "误差为 0" in findings[0]["message"]
+    assert not list(zero_tolerance_findings({"tensors": {"Y": {**result, "atol": 0.001}}}))
+
+
+def test_atc_preflight_checks_golden_input_bytes(tmp_path):
+    from app.stages.npu import _validate_input_pair
+    from app.tools.mindcmd_adapter import ToolError
+
+    binary = tmp_path / "X.bin"
+    data = np.arange(6, dtype=np.float32).reshape(2, 3)
+    np.save(binary.with_suffix(".npy"), data)
+    data.tofile(binary)
+    _validate_input_pair(binary)
+    (data + 1).tofile(binary)
+    with pytest.raises(ToolError, match="数值不一致"):
+        _validate_input_pair(binary)
+    np.save(binary.with_suffix(".npy"), data.astype(np.int32))
+    with pytest.raises(ToolError, match="FP32"):
+        _validate_input_pair(binary)
+
+
+@pytest.mark.parametrize(("exit_code", "lines", "status", "reason"), [
+    (0, ["Invoke ATC failed"], "conversion_rejected", "Invoke ATC failed"),
+    (1, ["Run atc failed"], "conversion_rejected", "Run atc failed"),
+    (0, ["Run atc successfully", "Run funcsim failed"], "simulation_failed", "Run funcsim failed"),
+    (1, ["Run atc successfully", "[ERROR][oneclick] package failed"], "tool_failed", "package failed"),
+    (1, ["[ERROR][oneclick] unsupported archive"], "tool_failed", "unsupported archive"),
+    (0, ["Run atc successfully", "funcsim error: failed to generate dump"], "simulation_failed", "generate dump"),
+    (0, ["Run atc successfully", "funcsim error reporting enabled"], None, None),
+])
+def test_oneclick_failure_classification(tmp_path, exit_code, lines, status, reason):
+    from app.tools.mindcmd_adapter import _oneclick_failure
+
+    log = tmp_path / "oneclick.log"
+    log.write_text("\n".join(lines))
+    failure = _oneclick_failure(log, exit_code)
+    if status is None:
+        assert failure is None
+    else:
+        assert failure.status == status
+        assert reason in str(failure)

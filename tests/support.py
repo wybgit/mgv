@@ -10,6 +10,15 @@ class RegressionLLM:
         if "测试用例规划师" in role:
             reply = {"cases": [{"name": "conv", "intent": "验证 Conv", "task": "卷积",
                                 "rebuild_prompt": "基础 Conv 模型"}]}
+        elif "ATC 验证意图提取器" in role:
+            if "8×12" in messages[-1]["content"]:
+                reply = {"sweep": {
+                    "resolutions": [[8, 12], [12, 16]], "input_channels": [2], "output_channels": [2],
+                    "kernel_sizes": [1], "strides": [1], "dilations": [1], "groups": [1],
+                    "paddings": ["same"],
+                }, "clarifications": []}
+            else:
+                reply = {"sweep": None, "clarifications": ["请确认输入尺寸。"]}
         elif "评审 NPU 用例计划覆盖" in role:
             reply = {"summary": "覆盖已核对", "covered": ["卷积"], "gaps": [], "suggestions": []}
         elif "NPU 验证结果分析师" in role:

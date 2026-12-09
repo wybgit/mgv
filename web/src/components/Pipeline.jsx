@@ -1,8 +1,13 @@
 /** PipelineBar: job 级 plan→analyze 分段导航条; MiniPipeline: case 级紧凑 stage 条. */
 
 export const STAGE_LABEL = {
-  plan: "拆解", generate: "生成", ir_check: "IR校验", onnx_build: "转ONNX",
-  golden: "golden", atc_compile: "ATC编译", funcsim: "仿真", compare: "比对", analyze: "归因",
+  plan: "拆解", generate: "生成", ir_check: "IR校验", onnx_build: "生成 ONNX",
+  golden: "golden", atc_compile: "模型转换", funcsim: "仿真", compare: "比对", analyze: "归因",
+};
+
+export const RUN_STATUS_LABEL = {
+  passed: "通过", failed: "失败", running: "执行中", pending: "等待", skipped: "未启用",
+  blocked: "前序阶段失败", cancelled: "已取消", interrupted: "已中断",
 };
 
 export function aggStatus(status) {
@@ -11,6 +16,7 @@ export function aggStatus(status) {
     case "failed": return "failed";
     case "running": return "running";
     case "skipped": return "skipped";
+    case "blocked": return "blocked";
     case "cancelled": return "cancelled";
     case "interrupted": return "interrupted";
     default: return "pending";
@@ -23,17 +29,26 @@ const STAGE_OPTION = {
 };
 
 export function stageEnabled(stage, options) {
-  return options?.[STAGE_OPTION[stage]] !== false
+  return !(options?.model_source && ["generate", "ir_check"].includes(stage))
+    && options?.[STAGE_OPTION[stage]] !== false
     && (stage !== "compare" || options?.do_golden !== false);
+}
+
+export function caseStageStatus(stages, stageList, index, options) {
+  const stage = stageList[index];
+  if (!stageEnabled(stage, options)) return "skipped";
+  if (stages?.[stage]?.status) return stages[stage].status;
+  return stageList.slice(0, index).some((before) => stages?.[before]?.status === "failed")
+    ? "blocked" : "pending";
 }
 
 export function MiniPipeline({ stages, stageList, options, onSelect, selected }) {
   return (
     <div class="mini-pipeline">
-      {stageList.map((s) => {
-        const info = stages[s];
-        const st = stageEnabled(s, options) ? info?.status || "pending" : "skipped";
-        const title = STAGE_LABEL[s] + " · " + st + (info?.error ? " — " + info.error : "");
+      {stageList.map((s, index) => {
+        const info = stages?.[s];
+        const st = caseStageStatus(stages, stageList, index, options);
+        const title = STAGE_LABEL[s] + " · " + (RUN_STATUS_LABEL[st] || st) + (info?.error ? " — " + info.error : "");
         if (onSelect) return (
           <button type="button" key={s} class={"mini-step " + aggStatus(st)} title={title}
             aria-pressed={selected === s} onClick={() => onSelect(s)}>
@@ -42,7 +57,7 @@ export function MiniPipeline({ stages, stageList, options, onSelect, selected })
         );
         return (
           <span key={s} class={`mini-step ${aggStatus(st)}`}
-            title={`${STAGE_LABEL[s]}: ${st}${info?.error ? " — " + info.error : ""}`}>
+            title={title}>
             <span class="mini-dot" />
             <span class="mini-name">{STAGE_LABEL[s]}</span>
           </span>
@@ -53,7 +68,7 @@ export function MiniPipeline({ stages, stageList, options, onSelect, selected })
 }
 
 export function PipelineBar({ planStatus, analyzeStatus, cases, stageList, options }) {
-  // job 级分段导航：plan | 各 stage 聚合 | analyze（mgv1 stage-nav 风格）
+  // Aggregate the per-case stages between planning and analysis.
   const agg = {};
   for (const s of stageList) {
     const cnt = { passed: 0, failed: 0, running: 0, other: 0 };
@@ -83,25 +98,23 @@ export function PipelineBar({ planStatus, analyzeStatus, cases, stageList, optio
     if (a.passed === cases.length) return `${a.passed}/${cases.length} 通过`;
     return `${a.passed}/${cases.length} 完成`;
   };
+  const finalStatus = (status) => ({
+    passed: "完成", running: "进行中", failed: "失败", cancelled: "已取消", interrupted: "已中断",
+  })[status] || "等待";
+  const stages = [
+    { id: "plan", status: aggStatus(planStatus), text: finalStatus(planStatus) },
+    ...stageList.map((id) => ({ id, status: aggStatus(segState(id)), text: stateText(id) })),
+    { id: "analyze", status: !options?.do_analyze && analyzeStatus === "pending" ? "skipped" : aggStatus(analyzeStatus),
+      text: !options?.do_analyze && analyzeStatus === "pending" ? "未启用" : finalStatus(analyzeStatus) },
+  ];
   return (
-    <div class="stage-nav">
-      <button type="button" class={aggStatus(planStatus)} title={`任务拆解: ${planStatus}`}>
-        <span class="no">PLAN</span>
-        <span class="name">{STAGE_LABEL.plan}</span>
-        <span class="state">{planStatus === "passed" ? "完成" : planStatus === "running" ? "进行中" : planStatus === "failed" ? "失败" : planStatus === "cancelled" ? "已取消" : planStatus === "interrupted" ? "已中断" : "等待"}</span>
-      </button>
-      {stageList.map((s) => (
-        <button type="button" key={s} class={aggStatus(segState(s))} title={`${STAGE_LABEL[s]}: ${stateText(s)}`}>
-          <span class="no">{s}</span>
-          <span class="name">{STAGE_LABEL[s]}</span>
-          <span class="state">{stateText(s)}</span>
-        </button>
+    <ol class="pipeline-status" aria-label="任务流水线">
+      {stages.map(({ id, status, text }) => (
+        <li key={id} class={"pipeline-stage " + status}>
+          <strong>{STAGE_LABEL[id]}</strong>
+          <span>{text}</span>
+        </li>
       ))}
-      <button type="button" class={aggStatus(analyzeStatus)} title={`AI 归因: ${analyzeStatus}`}>
-        <span class="no">AI</span>
-        <span class="name">{STAGE_LABEL.analyze}</span>
-        <span class="state">{analyzeStatus === "passed" ? "完成" : analyzeStatus === "running" ? "进行中" : analyzeStatus === "failed" ? "失败" : analyzeStatus === "cancelled" ? "已取消" : analyzeStatus === "interrupted" ? "已中断" : "等待"}</span>
-      </button>
-    </div>
+    </ol>
   );
 }

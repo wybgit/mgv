@@ -1,0 +1,193 @@
+.new-job .form {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.new-job .job-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 1160px;
+  align-items: start;
+}
+
+.job-compose .compose-main, .job-compose .compose-options {
+  gap: 14px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.compose-options h2 { font-size: 17px; }
+.compose-mode {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+}
+.new-job .compose-mode label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.new-job .compose-mode input { width: 15px; flex: none; }
+.compose-mode p { margin: 4px 0 0; font-size: 12px; }
+.compose-stages { min-width: 0; margin: 0; border: 0; padding: 0; }
+.compose-stages legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
+.compose-main > textarea { min-height: 175px; field-sizing: fixed; }
+.compose-main > .task-panel { border-top: 1px solid var(--line); padding-top: 14px; }
+.seed-upload { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.seed-upload p { margin: 0; font-size: 12px; }
+.seed-upload input[hidden] { display: none; }
+
+@media (min-width: 1080px) {
+  .new-job .job-compose { grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr); }
+}
+
+.new-job .form .row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 12px;
+}
+
+.new-job .form .row > div,
+.new-job .form :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.new-job .form .chip {
+  flex-direction: row;
+  align-items: center;
+}
+
+.new-job .form .chip input {
+  width: 15px;
+  flex: none;
+}
+
+.new-job .harness-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr));
+}
+
+.new-job :is(.harness-scenario-options, .harness-execution-options) {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-job .harness-execution-options {
+  display: grid;
+  gap: 12px;
+}
+
+.new-job .harness-review .harness-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+
+.new-job .harness-review-stages {
+  grid-column: 1 / -1;
+}
+
+.new-job .scenario-list {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: min(28rem, 55dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+
+.new-job .scenario-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.new-job .scenario-row label {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+
+.new-job .scenario-row small {
+  display: block;
+}
+
+.scenario-dialog {
+  width: min(46rem, calc(100% - 24px));
+  max-width: none;
+  max-height: min(88dvh, 850px);
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-2);
+}
+
+.scenario-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.scenario-dialog::backdrop {
+  background: rgb(9 17 30 / 52%);
+}
+
+.scenario-dialog-header {
+  align-items: flex-start;
+  flex: none;
+  padding: 13px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.scenario-dialog-header h2 {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 16px;
+}
+
+.scenario-dialog-content {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  padding: 12px 20px 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.scenario-dialog-content :is(ol, ul) {
+  margin: 0;
+  padding-inline-start: 1.4em;
+}
+
+.scenario-dialog-content li {
+  white-space: pre-wrap;
+  margin-block: 4px;
+}
+
+.scenario-editor label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.scenario-editor :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  .job-compose .compose-main,
+  .job-compose .compose-options,
+  .scenario-dialog-header,
+  .scenario-dialog-content {
+    padding-inline: 12px;
+  }
+}

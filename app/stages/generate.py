@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from ..core.runner import Case, Job, JobManager
 from ..llm.client import LLMError
@@ -16,12 +17,21 @@ async def run_generate(mgr: JobManager, job: Job, case: Case) -> dict:
     gdir.mkdir(parents=True, exist_ok=True)
     case.llm_dir = gdir  # 回炉时取上一版错误用
 
+    if case.harness_spec is not None:
+        from ..harness.spec import ConvCase, build_ir
+
+        ir = build_ir(ConvCase(**case.harness_spec))
+        return _save_ir(case, gdir, ir)
+
     # 回炉场景：注入上一次错误（runner 在 case.last_error 记录）
     repair_hint = None
     if getattr(case, "last_error", None):
         repair_hint = case.last_error
     # rebuild_prompt 兜底：旧任务恢复缺该字段时退回 intent，绝不让 LLM 收到空描述自由发挥
     prompt_text = case.rebuild_prompt or case.intent
+    context = job.options.get("seed_reference", {}).get("prompt_context")
+    if context and context not in prompt_text:
+        prompt_text += "\n\n" + context
     messages = generator_prompt(prompt_text, repair_hint)
     (gdir / "prompt.json").write_text(json.dumps(
         {"messages": messages},
@@ -40,10 +50,14 @@ async def run_generate(mgr: JobManager, job: Job, case: Case) -> dict:
     (gdir / "llm_raw.txt").write_text(answer, "utf-8")
 
     ir = extract_json(answer)  # 解析失败抛错 → generator_fault 回炉
+    return _save_ir(case, gdir, ir)
+
+
+def _save_ir(case: Case, directory: Path, ir: dict) -> dict:
     ir["Case_Name"] = case.name
     ir.setdefault("Case_Purpose", case.intent)
     ir.setdefault("Framework", "onnx")
     ir.setdefault("Opset", 13)
-    (gdir / "ir.json").write_text(json.dumps(ir, ensure_ascii=False, indent=2), "utf-8")
+    (directory / "ir.json").write_text(json.dumps(ir, ensure_ascii=False, indent=2), "utf-8")
     case.ir = ir
     return {"nodes": len(ir.get("Nodes", [])), "opset": ir.get("Opset")}

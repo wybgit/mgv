@@ -6,15 +6,18 @@ import asyncio
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Annotated, Callable
+from typing import Annotated, Callable, Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.background import BackgroundTask
 
+from ..compare import PrecisionPolicy
+from .. import config
+from ..harness.seeds import uploaded_seed_context
 from ..llm.client import LLMError
-from ..scenarios import add_scenario, list_scenarios
+from ..scenarios import list_scenarios, save_scenario, scenario_history
 from ..core.runner import JobManager
 from ..core.events import EventStore
 
@@ -29,6 +32,9 @@ class JobOptions(BaseModel):
     do_analyze: bool = True
     retry_budget: int = Field(default=3, ge=0, le=10)
     soc: str = "Hi3519DV500"
+    use_platform_profile: bool = False
+    continuous: bool = False
+    precision: PrecisionPolicy | None = None
 
 
 PromptText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
@@ -39,11 +45,19 @@ class SubmitBody(BaseModel):
     prompt: PromptText
     options: JobOptions | None = None
     scenario_ids: list[str] = Field(default_factory=list, max_length=8)
+    seed_id: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
 
 
 class ScenarioBody(BaseModel):
     name: ShortName
     prompts: list[PromptText] = Field(min_length=1, max_length=8)
+    source: str = Field(default="", max_length=500)
+    targets: list[Literal["Hi3516CV610", "Hi3519DV500"]] = Field(default_factory=list, max_length=2)
+    operators: list[ShortName] = Field(default_factory=list, max_length=16)
+    toolkits: list[ShortName] = Field(default_factory=list, max_length=16)
+    expected: str = Field(default="", max_length=1000)
+    validation: Literal["draft", "verified"] = "draft"
+    version: int | None = Field(default=None, ge=1)
 
 
 class AddTaskBody(BaseModel):
@@ -74,8 +88,18 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
     async def submit(body: SubmitBody):
         mgr = get_manager()
         try:
-            job_id = await mgr.submit(body.prompt, body.options.model_dump() if body.options else None,
-                                      body.scenario_ids)
+            prompt = body.prompt
+            options = body.options.model_dump() if body.options else {}
+            if body.seed_id:
+                path = config.DATA_DIR / "onnx-seeds" / (body.seed_id + ".onnx")
+                try:
+                    context = await asyncio.to_thread(uploaded_seed_context, path, body.seed_id)
+                except OSError as exc:
+                    raise ValueError("无法读取上传的 ONNX 模型，请重新上传") from exc
+                prompt += "\n\n" + context
+                options["seed_reference"] = {"kind": "upload", "seed_id": body.seed_id,
+                                             "model_sha256": body.seed_id, "prompt_context": context}
+            job_id = await mgr.submit(prompt, options, body.scenario_ids)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"job_id": job_id}
@@ -87,7 +111,24 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
     @r.post("/api/scenarios", status_code=201)
     async def create_scenario(body: ScenarioBody):
         try:
-            return add_scenario(body.name, body.prompts)
+            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @r.get("/api/scenarios/{scenario_id}/versions")
+    async def versions(scenario_id: str):
+        try:
+            return scenario_history(scenario_id)
+        except KeyError as exc:
+            raise HTTPException(404, "场景不存在") from exc
+
+    @r.put("/api/scenarios/{scenario_id}")
+    async def update_scenario(scenario_id: str, body: ScenarioBody):
+        try:
+            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}),
+                                 scenario_id, body.version)
+        except KeyError as exc:
+            raise HTTPException(404, "场景不存在") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -112,6 +153,16 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"case_id": case_id}
+
+    @r.post("/api/jobs/{job_id}/revise", status_code=202)
+    async def revise(job_id: str, body: SupplementBody):
+        try:
+            new_id = await get_manager().revise_plan(job_id, body.prompt)
+        except KeyError as exc:
+            raise HTTPException(404, "原任务不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"job_id": new_id}
 
     @r.post("/api/jobs/{job_id}/supplement/preview")
     async def preview_supplement(job_id: str, body: SupplementBody):

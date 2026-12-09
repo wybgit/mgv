@@ -1,11 +1,13 @@
-import { route, currentPath } from "../store/router.jsx";
-import { FlaskConical, Plus, Settings as Cog, HardDrive, Moon, Sun } from "lucide-preact";
+import { currentPath, matchRoute, route } from "../store/router.jsx";
+import { FlaskConical, Plus, Settings as Cog, Layers3, Moon, Sun } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 
 function NavItem({ icon, label, path }) {
-  const active = currentPath.value === path;
+  const current = !!matchRoute(path);
+  const active = current || (path === "/" && currentPath.value.startsWith("/jobs/"));
   return (
-    <button class={"nav-item" + (active ? " active" : "")} onClick={() => route(path)}>
+    <button type="button" class={"nav-item" + (active ? " active" : "")}
+      title={label} aria-current={current ? "page" : active ? "location" : undefined} onClick={() => { if (!current) route(path); }}>
       {icon}
       <span>{label}</span>
     </button>
@@ -36,14 +38,18 @@ function ThemeToggle() {
 
 export function Sidebar() {
   return (
-    <nav class="sidebar">
-      <div class="brand" onClick={() => route("/")}>
-        <HardDrive size={22} />
+    <nav class="sidebar" aria-label="主导航">
+      <a class="brand" href="/" aria-label="mgv 首页" onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        route("/");
+      }}>
+        <span class="brand-mark"><Layers3 size={20} aria-hidden="true" /></span>
         <div>
           <b>mgv</b>
           <small>ATC 泛化验证</small>
         </div>
-      </div>
+      </a>
       <NavItem icon={<FlaskConical size={17} />} label="任务中心" path="/" />
       <NavItem icon={<Plus size={17} />} label="新建任务" path="/new" />
       <NavItem icon={<Cog size={17} />} label="设置" path="/settings" />

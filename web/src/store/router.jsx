@@ -1,12 +1,18 @@
 import { signal } from "@preact/signals";
 
-export const currentPath = signal(location.pathname);
-export const params = signal({});
+const browserPath = () => location.pathname + location.search;
+export const currentPath = signal(browserPath());
+
+export function syncLocation() {
+  currentPath.value = browserPath();
+}
 
 export function route(path, replace = false) {
-  if (replace) history.replaceState(null, "", path);
-  else history.pushState(null, "", path);
-  currentPath.value = path;
+  const next = new URL(path, location.href);
+  if (next.href === location.href) return;
+  if (replace) history.replaceState(null, "", next);
+  else history.pushState(null, "", next);
+  syncLocation();
 }
 
 export function parsePath(pattern, path) {
@@ -15,18 +21,19 @@ export function parsePath(pattern, path) {
   if (ps.length !== xs.length) return null;
   const out = {};
   for (let i = 0; i < ps.length; i++) {
-    if (ps[i].startsWith(":")) out[ps[i].slice(1)] = decodeURIComponent(xs[i]);
-    else if (ps[i] !== xs[i]) return null;
+    if (ps[i].startsWith(":")) {
+      try {
+        const param = decodeURIComponent(xs[i]);
+        if (/[\\/?#%]/.test(param)) return null;
+        out[ps[i].slice(1)] = param;
+      } catch {
+        return null;
+      }
+    } else if (ps[i] !== xs[i]) return null;
   }
   return out;
 }
 
-/** currentPath 变化时派生 params（渲染外写入 signal，避免渲染循环）。 */
 export function matchRoute(pattern) {
-  return parsePath(pattern, currentPath.value);
-}
-
-export function Route({ path, children }) {
-  if (!matchRoute(path)) return null;
-  return children;
+  return parsePath(pattern, currentPath.value.split("?", 1)[0]);
 }

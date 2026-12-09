@@ -52,14 +52,22 @@ function dirKeys(node, prefix, acc) {
 
 export function ArtifactTree({ jobId, caseId, stage, attempt, status, onView }) {
   const [files, setFiles] = useState(null);
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState(0);
   useEffect(() => {
-    let alive = true;
-    fetch(`/api/jobs/${jobId}/cases/${caseId}/stages/${stage}?attempt=${attempt}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => alive && setFiles(d?.files || []))
-      .catch(() => alive && setFiles([]));
-    return () => { alive = false; };
-  }, [jobId, caseId, stage, attempt, status]);
+    const controller = new AbortController();
+    setError("");
+    fetch("/api/jobs/" + jobId + "/cases/" + caseId + "/stages/" + stage + "?attempt=" + attempt,
+      { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const data = await response.json();
+        if (!Array.isArray(data.files)) throw new Error("响应格式不正确");
+        if (!controller.signal.aborted) setFiles(data.files);
+      })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); });
+    return () => controller.abort();
+  }, [jobId, caseId, stage, attempt, status, request]);
 
   // 默认展开到第 2 层目录（如 npu/、golden/），更深的 workspace 层折叠
   const [openDirs, setOpenDirs] = useState(() => new Set());
@@ -94,8 +102,13 @@ export function ArtifactTree({ jobId, caseId, stage, attempt, status, onView }) 
     return split.slice(0, common).join("/");
   }, [files]);
 
-  if (!files) return null;
-  if (!files.length) return null;
+  const feedback = error && <div class="art-toolbar">
+    <span class="err" role="alert">加载产物失败（{error}）</span>
+    <button type="button" class="btn tiny" onClick={() => setRequest((n) => n + 1)}>重试产物加载</button>
+  </div>;
+  if (!tree) return <div class="artifacts">
+    {feedback || <div class="dim" role="status">{files ? "暂无产物" : "正在加载产物…"}</div>}
+  </div>;
 
   const toggle = (key) => setOpenDirs((prev) => {
     const next = new Set(prev);
@@ -108,10 +121,11 @@ export function ArtifactTree({ jobId, caseId, stage, attempt, status, onView }) 
     <div class="artifacts">
       <div class="art-toolbar dim">
         <FolderOpen size={13} /> 产物树
-        <span class="mono select-text">…/{crumbs}</span>
+        <span class="mono select-text art-path">…/{crumbs}</span>
         <span class="grow" />
         <span class="mono">{files.length} 文件 / {nDirs} 目录</span>
       </div>
+      {feedback}
       <div class="art-tree">
         <TreeNode node={tree} prefix="" openDirs={openDirs} onToggle={toggle} jobId={jobId} onView={onView} />
       </div>
@@ -131,7 +145,7 @@ function TreeNode({ node, prefix, openDirs, onToggle, jobId, onView }) {
         const open = openDirs.has(key);
         return (
           <div key={key} class="tree-item">
-            <a class="tree-dir" href="#" onClick={(e) => { e.preventDefault(); onToggle(key); }}>
+            <a class="tree-dir" href="#" aria-expanded={open} onClick={(e) => { e.preventDefault(); onToggle(key); }}>
               {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               {open ? <FolderOpen size={13} /> : <Folder size={13} />}
               <span class="mono">{d.name}</span>

@@ -47,14 +47,18 @@ def build_app(web_dist: Path | None = None) -> FastAPI:
     from .api.artifacts import create_artifacts_router
     from .api.events import create_events_router
     from .api.graph import create_graph_router
+    from .api.harness import create_harness_router
     from .api.jobs import create_jobs_router
     from .api.settings import create_settings_router
+    from .api.seeds import create_seed_router
 
     app.include_router(create_jobs_router(lambda: MANAGER, lambda: STORE))
     app.include_router(create_events_router(lambda: STORE))
     app.include_router(create_settings_router())
     app.include_router(create_artifacts_router())
     app.include_router(create_graph_router())
+    app.include_router(create_harness_router(lambda: MANAGER))
+    app.include_router(create_seed_router(lambda: MANAGER))
 
     # netron 静态前端先于 SPA 兜底注册（FastAPI 按注册顺序匹配）
     nd = _netron_dist()

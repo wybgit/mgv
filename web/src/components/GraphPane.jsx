@@ -1,13 +1,41 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ZoomIn, ZoomOut, Maximize2 } from "lucide-preact";
 
-/** 通用图查看面板：SVG 渲染 + dot 源码切换 + 缩放（SVG 天然矢量，用 width 百分比缩放）。 */
-export function GraphPane({ title, svgUrl, dotUrl, openUrl, fetchSvg, compact, controls }) {
-  const [view, setView] = useState("graph"); // graph | dot
-  const [svg, setSvg] = useState(null);
-  const [dot, setDot] = useState(null);
-  const [err, setErr] = useState(null);
-  const [zoom, setZoom] = useState(null); // null = 适应容器宽度；数字 = width%
+function useGraphResource(url, kind) {
+  const [request, setRequest] = useState(0);
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    fetch(url, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const text = await response.text();
+        if (!text.trim() || response.headers.get("content-type")?.includes("text/html")) {
+          throw new Error("响应内容为空或格式不正确");
+        }
+        if (kind === "svg" && new DOMParser().parseFromString(text, "image/svg+xml").documentElement.localName !== "svg") {
+          throw new Error("响应中没有有效的 SVG");
+        }
+        if (!controller.signal.aborted) setResult({ url, request, text });
+      })
+      .catch((cause) => { if (!controller.signal.aborted) setResult({ url, request, error: cause.message }); });
+    return () => controller.abort();
+  }, [url, kind, request]);
+
+  const current = result?.url === url && result?.request === request ? result : null;
+  return { ...current, retry: () => setRequest((n) => n + 1) };
+}
+
+/** 通用图查看面板：SVG 渲染、DOT 源码和图缩放。 */
+export function GraphPane({ title, svgUrl, dotUrl, openUrl, compact, controls }) {
+  const [view, setView] = useState("graph");
+  const graph = useGraphResource(svgUrl, "svg");
+  const source = useGraphResource(dotUrl, "dot");
+  const svg = graph.text;
+  const dot = source.text;
+  const [zoom, setZoom] = useState(null);
 
   const viewport = useRef(null);
   const [canvasWidth, setCanvasWidth] = useState(0);
@@ -16,22 +44,9 @@ export function GraphPane({ title, svgUrl, dotUrl, openUrl, fetchSvg, compact, c
     const observer = new ResizeObserver(([entry]) => setCanvasWidth(entry.contentRect.width));
     observer.observe(viewport.current);
     return () => observer.disconnect();
-  }, [compact, view, svg]);
+  }, [compact]);
 
-  useEffect(() => {
-    let alive = true;
-    setSvg(null); setDot(null); setErr(null); setZoom(null);
-    (fetchSvg ? fetchSvg() : fetch(svgUrl).then((r) => r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((t) => alive && setSvg(t))
-      .catch((e) => alive && setErr(String(e.message || e)));
-    if (dotUrl) {
-      fetch(dotUrl)
-        .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((t) => alive && setDot(t))
-        .catch(() => {});
-    }
-    return () => { alive = false; };
-  }, [svgUrl, dotUrl]);
+  useEffect(() => { setZoom(null); }, [svgUrl]);
 
   // 适应模式：保持 graphviz 原始尺寸，超宽由 CSS max-width 收缩；
   // 缩放模式：width 设百分比、height 放开为 auto（viewBox 保比例）
@@ -55,43 +70,49 @@ export function GraphPane({ title, svgUrl, dotUrl, openUrl, fetchSvg, compact, c
     setZoom(Math.round(Math.min(limit, Math.max(25, next))));
   };
 
+  const canZoom = view === "graph" && !!svg;
+  const active = view === "dot" ? source : graph;
+  const pendingOrError = active.error
+    ? <div class="section-actions">
+        <span class="err" role="alert">{view === "dot" ? "DOT 源码加载失败" : "计算图加载失败"}（{active.error}）</span>
+        <button type="button" class="btn tiny" onClick={active.retry}>{view === "dot" ? "重试源码" : "重试计算图"}</button>
+      </div>
+    : <div class="dim" role="status">{view === "dot" ? "正在加载 DOT 源码…" : "正在渲染计算图…"}</div>;
+  const sourceCode = dot && <pre class="term json-code select-text">{dot}</pre>;
+
   return (
     <div class={"graph-pane" + (compact ? " compact" : "")}>
       <div class="term-toolbar">
         <b class="dim term-title">{title}</b>
         <span class="grow" />
-        {view === "graph" && svg && (
+        {(compact || canZoom) && (
           <span class="chips small zoom-ctl">
-            <button class="btn tiny" title="缩小" onClick={() => step(-15)}><ZoomOut size={12} /></button>
-            <button class={"btn tiny" + (zoom == null ? " primary" : "")} onClick={() => setZoom(null)} title={compact ? "适应画布" : "适应宽度"}>
+            <button type="button" class="btn tiny" disabled={!canZoom} title="缩小" onClick={() => step(-15)}><ZoomOut size={12} /></button>
+            <button type="button" class={"btn tiny" + (canZoom && zoom == null ? " primary" : "")} disabled={!canZoom} onClick={() => setZoom(null)} title={compact ? "适应画布" : "适应宽度"}>
               <Maximize2 size={12} />
             </button>
-            <button class="btn tiny" title="放大" onClick={() => step(15)}><ZoomIn size={12} /></button>
+            <button type="button" class="btn tiny" disabled={!canZoom} title="放大" onClick={() => step(15)}><ZoomIn size={12} /></button>
             <span class="dim mono zoom-val">{zoom == null ? "适应" : `${zoom}%`}</span>
           </span>
         )}
-        <span class="chips small">
-          <button class={"btn tiny" + (view === "graph" ? " primary" : "")} onClick={() => setView("graph")}>图</button>
-          {dotUrl && <button class={"btn tiny" + (view === "dot" ? " primary" : "")} onClick={() => setView("dot")}>dot 源码</button>}
+        <span class="chips small" role="group" aria-label="图查看方式">
+          <button type="button" class={"btn tiny" + (view === "graph" ? " primary" : "")}
+            aria-pressed={view === "graph"} onClick={() => setView("graph")}>图</button>
+          {dotUrl && <button type="button" class={"btn tiny" + (view === "dot" ? " primary" : "")}
+            aria-pressed={view === "dot"} onClick={() => setView("dot")}>dot 源码</button>}
         </span>
         {controls}
         {openUrl && <a class="btn tiny" href={openUrl} target="_blank" rel="noreferrer">新窗口</a>}
       </div>
-      {err && <div class="err mono">{err}</div>}
-      {view === "graph" && !err && (
-        svg && compact
-          ? <div class="graph-body ir-canvas" ref={viewport}>
-              <img alt={title} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)}
-                style={{ width: graphWidth == null ? undefined : graphWidth * (zoom ?? 100) / 100 }} />
-            </div>
-          : svg ? <div class="graph-body" dangerouslySetInnerHTML={{ __html: scaledSvg() }} />
-          : <div class="dim">渲染中…</div>
-      )}
-      {view === "dot" && (
-        dot
-          ? <pre class="term json-code select-text">{dot}</pre>
-          : <div class="dim">加载中…</div>
-      )}
+      {compact ? <div class={"graph-body ir-canvas" + (view === "dot" ? " source-canvas" : "")} ref={viewport}>
+        {view === "dot" ? sourceCode || pendingOrError : svg
+          ? <img alt={title} src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)}
+              style={{ width: graphWidth == null ? undefined : graphWidth * (zoom ?? 100) / 100 }} />
+          : pendingOrError}
+      </div> : view === "dot" ? sourceCode || pendingOrError : svg
+        ? <div class="graph-body" dangerouslySetInnerHTML={{ __html: scaledSvg() }} />
+        : pendingOrError}
+
     </div>
   );
 }

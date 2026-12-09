@@ -1,0 +1,251 @@
+{
+  "uhd_endpoints": {
+    "sweep": {
+      "input_channels": [
+        3
+      ],
+      "output_channels": [
+        8
+      ],
+      "kernel_sizes": [
+        1,
+        3,
+        5
+      ],
+      "strides": [
+        1,
+        2
+      ],
+      "dilations": [
+        1
+      ],
+      "groups": [
+        1
+      ],
+      "paddings": [
+        "valid"
+      ],
+      "resolutions": [
+        [
+          224,
+          224
+        ],
+        [
+          720,
+          1280
+        ],
+        [
+          2160,
+          3840
+        ]
+      ]
+    },
+    "clarifications": []
+  },
+  "explicit_nonsquare_pairs": {
+    "sweep": {
+      "input_channels": [
+        8
+      ],
+      "output_channels": [
+        16
+      ],
+      "kernel_sizes": [
+        1,
+        3
+      ],
+      "strides": [
+        2
+      ],
+      "dilations": [
+        1
+      ],
+      "groups": [
+        1
+      ],
+      "paddings": [
+        "valid"
+      ],
+      "resolutions": [
+        [
+          224,
+          448
+        ],
+        [
+          720,
+          1280
+        ],
+        [
+          2160,
+          4096
+        ]
+      ]
+    },
+    "clarifications": []
+  },
+  "grouped_conv": {
+    "sweep": {
+      "input_channels": [
+        8,
+        16
+      ],
+      "output_channels": [
+        16
+      ],
+      "kernel_sizes": [
+        3
+      ],
+      "strides": [
+        1
+      ],
+      "dilations": [
+        1,
+        2
+      ],
+      "groups": [
+        2,
+        4
+      ],
+      "paddings": [
+        "valid"
+      ],
+      "resolutions": [
+        [
+          64,
+          96
+        ]
+      ]
+    },
+    "clarifications": []
+  },
+  "same_stride_two": {
+    "sweep": {
+      "input_channels": [
+        4
+      ],
+      "output_channels": [
+        8
+      ],
+      "kernel_sizes": [
+        3
+      ],
+      "strides": [
+        2
+      ],
+      "dilations": [
+        1
+      ],
+      "groups": [
+        1
+      ],
+      "paddings": [
+        "same"
+      ],
+      "resolutions": [
+        [
+          67,
+          103
+        ]
+      ]
+    },
+    "clarifications": []
+  },
+  "ambiguous_4k": {
+    "sweep": null,
+    "clarifications": [
+      "请确认 4K 的具体高和宽，采用 2160×3840 还是 2160×4096？"
+    ]
+  },
+  "unsupported_precision": {
+    "sweep": null,
+    "clarifications": [
+      "当前仅支持 FP32；请确认是否允许将 INT8 改为 FP32。"
+    ]
+  },
+  "unsupported_operator": {
+    "sweep": null,
+    "clarifications": [
+      "当前仅支持 Conv2D，MatMul 不能用卷积替代。"
+    ]
+  },
+  "unsupported_batch": {
+    "sweep": null,
+    "clarifications": [
+      "当前支持 batch=1；请确认是否可以调整 batch=2 的要求。"
+    ]
+  },
+  "missing_resolution": {
+    "sweep": null,
+    "clarifications": [
+      "请给出输入的高和宽（H×W）。"
+    ]
+  },
+  "clarified_uhd": {
+    "sweep": {
+      "input_channels": [
+        1
+      ],
+      "output_channels": [
+        2
+      ],
+      "kernel_sizes": [
+        1
+      ],
+      "strides": [
+        2
+      ],
+      "dilations": [
+        1
+      ],
+      "groups": [
+        1
+      ],
+      "paddings": [
+        "same"
+      ],
+      "resolutions": [
+        [
+          224,
+          224
+        ],
+        [
+          2160,
+          3840
+        ]
+      ]
+    },
+    "clarifications": []
+  },
+  "selected_relu": {
+    "sweep": {
+      "input_channels": [
+        1
+      ],
+      "output_channels": [
+        2
+      ],
+      "kernel_sizes": [
+        1
+      ],
+      "strides": [
+        2
+      ],
+      "dilations": [
+        1
+      ],
+      "groups": [
+        1
+      ],
+      "paddings": [
+        "same"
+      ],
+      "resolutions": [
+        [
+          8,
+          12
+        ]
+      ]
+    },
+    "clarifications": []
+  }
+}

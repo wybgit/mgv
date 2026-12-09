@@ -1,5 +1,5 @@
-import { useEffect } from "preact/hooks";
-import { route, Route, matchRoute } from "./store/router.jsx";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { currentPath, route, matchRoute, syncLocation } from "./store/router.jsx";
 import { Sidebar } from "./components/Sidebar.jsx";
 import { JobList } from "./views/JobList.jsx";
 import { NewJob } from "./views/NewJob.jsx";
@@ -13,37 +13,57 @@ function Redirect({ to }) {
   return null;
 }
 
+function MissingPage() {
+  return (
+    <section class="empty">
+      <h1>页面不存在</h1>
+      <p><a href="/" onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        route("/");
+      }}>返回任务中心</a></p>
+    </section>
+  );
+}
+
 export function App() {
+  const mainRef = useRef(null);
+  const path = currentPath.value;
+  const pathname = path.split("?", 1)[0];
+  const previous = useRef(pathname);
+
+  useLayoutEffect(() => {
+    if (previous.current === pathname) return;
+    previous.current = pathname;
+    mainRef.current?.scrollTo(0, 0);
+    mainRef.current?.focus({ preventScroll: true });
+  }, [pathname]);
+
   useEffect(() => {
-    const onPop = () => route(location.pathname);
-    window.addEventListener("popstate", onPop);
-    route(location.pathname);
-    return () => window.removeEventListener("popstate", onPop);
+    window.addEventListener("popstate", syncLocation);
+    syncLocation();
+    return () => window.removeEventListener("popstate", syncLocation);
   }, []);
 
   const jobMatch = matchRoute("/jobs/:id");
   const ovMatch = matchRoute("/jobs/:id/overview");
   const caseMatch = matchRoute("/jobs/:id/cases/:cid");
+  let page;
+  if (matchRoute("/")) page = <JobList />;
+  else if (matchRoute("/jobs")) page = <Redirect to="/" />;
+  else if (matchRoute("/new")) page = <NewJob />;
+  else if (matchRoute("/settings")) page = <Settings />;
+  else if (jobMatch) page = <JobDetail id={jobMatch.id} key={jobMatch.id} />;
+  else if (ovMatch) page = <JobOverview id={ovMatch.id} key={ovMatch.id + "/ov"} />;
+  else if (caseMatch) page = <CaseDetail id={caseMatch.id} cid={caseMatch.cid}
+    search={path.slice(pathname.length)} key={path} />;
+  else page = <MissingPage />;
 
   return (
     <div class="layout">
       <Sidebar />
-      <main class="main">
-        <Route path="/">
-          <JobList />
-        </Route>
-        <Route path="/jobs">
-          <Redirect to="/" />
-        </Route>
-        <Route path="/new">
-          <NewJob />
-        </Route>
-        {jobMatch && !ovMatch && !caseMatch && <JobDetail id={jobMatch.id} key={jobMatch.id} />}
-        {ovMatch && <JobOverview id={ovMatch.id} key={ovMatch.id + "/ov"} />}
-        {caseMatch && <CaseDetail id={caseMatch.id} cid={caseMatch.cid} key={caseMatch.cid} />}
-        <Route path="/settings">
-          <Settings />
-        </Route>
+      <main class="main" ref={mainRef} tabIndex={-1}>
+        {page}
       </main>
     </div>
   );

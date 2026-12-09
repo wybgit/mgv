@@ -231,10 +231,12 @@ def build_onnx(ir: dict, seed: int = 0) -> tuple[onnx.ModelProto, dict]:
             **_node_attributes(node)))
     _infer_shapes(ir)  # 抛 ConvertError
 
+    initializer_names = {item.name for item in inits}
     graph_inputs = [
         helper.make_tensor_value_info(
             n, DTYPE_MAP[t["Data_Type"]][0], _shape_list(t["Shape"]))
         for n in _io_names(ir, "Model_Inputs")
+        if n not in initializer_names
         for t in [next(x for nd in ir["Nodes"] for x in nd["Inputs"] if x["Name"] == n)]
     ]
     graph_outputs = [
@@ -257,6 +259,8 @@ def sample_inputs(ir: dict, seed: int = 0) -> dict[str, np.ndarray]:
     out: dict[str, np.ndarray] = {}
     for n in _io_names(ir, "Model_Inputs"):
         t = next(x for nd in ir["Nodes"] for x in nd["Inputs"] if x["Name"] == n)
+        if t.get("Data_Format") == "Offline":
+            continue
         shape = _shape_list(t["Shape"])
         _, np_dtype = DTYPE_MAP[t["Data_Type"]]
         if "Data_Value" in t and t["Data_Value"] is not None:

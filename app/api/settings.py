@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from .. import config
+from ..compare import PrecisionPolicy
+from ..harness.target import TARGET_PATTERN
 from ..tools.mindcmd_adapter import ToolError, docker_output, resolve_image, validate_image
 
 router = APIRouter()
@@ -33,6 +37,20 @@ def create_settings_router() -> APIRouter:
                 cfg["npu"]["image"] = validate_image(cfg["npu"]["image"])
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
+        profiles = cfg.get("npu", {}).get("profiles", {})
+        try:
+            known = config.load_settings()["npu"]["profiles"]
+            for target, profile in profiles.items():
+                if not re.fullmatch(TARGET_PATTERN, target) or not isinstance(profile, dict):
+                    raise ValueError("验证后端档案名称或格式无效")
+                if target not in known and "image" not in profile:
+                    raise ValueError("新增验证后端档案需要提供镜像")
+                if "image" in profile:
+                    profile["image"] = validate_image(profile["image"])
+                if "precision" in profile:
+                    profile["precision"] = PrecisionPolicy.model_validate(profile["precision"]).model_dump(mode="json")
+        except (ValueError, AttributeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
         if cfg.get("llm", {}).get("api_key") is True:  # 前端原样回传脱敏值
             cfg["llm"]["api_key"] = config.load_settings()["llm"].get("api_key", "")
         merged = config.save_settings(cfg)

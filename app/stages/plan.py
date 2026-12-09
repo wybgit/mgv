@@ -34,7 +34,7 @@ def parse_candidates(answer: str, limit: int = 8, *, fallback_prompt: str = "") 
     return candidates
 
 
-async def run_plan(mgr: JobManager, job: Job) -> list[Case]:
+async def run_plan(mgr: JobManager, job: Job, *, max_total: int | None = None) -> list[Case]:
     async def plan_group(requirement: str, scenario: str, label: str, limit: int):
         mgr.store.emit(job.job_id, "stage.log", {"line": label, "level": "info"}, stage="plan")
         try:
@@ -65,6 +65,10 @@ async def run_plan(mgr: JobManager, job: Job) -> list[Case]:
     for scenario, label, requirement, limit in batches:
         if job.token.cancelled:
             break
+        if max_total is not None:
+            limit = min(limit, max_total - len(cases))
+            if limit <= 0:
+                break
         for item in await plan_group(requirement, scenario, label, limit):
             seq = len(cases)
             cases.append(Case(
@@ -78,13 +82,21 @@ async def run_plan(mgr: JobManager, job: Job) -> list[Case]:
     return cases
 
 
-async def plan_supplement(mgr: JobManager, job: Job, prompt: str) -> list[dict]:
+async def plan_supplement(mgr: JobManager, job: Job, prompt: str, *, continuous: bool = False) -> list[dict]:
+    recent = job.cases[-24:] if continuous else job.cases
     context = {
         "requirement": job.prompt, "scenarios": job.options.get("scenarios", []),
         "prompt": prompt,
         "existing": [{"name": c.name, "task": c.task, "scenario": c.scenario,
-                      "intent": c.intent, "rebuild_prompt": c.rebuild_prompt} for c in job.cases],
+                      "intent": c.intent, "rebuild_prompt": c.rebuild_prompt} for c in recent],
     }
+    if continuous:
+        context["recent_results"] = [
+            {"name": case.name, "status": case.status,
+             "failures": [{"stage": stage, "triage": info.get("triage"), "error": (info.get("error") or "")[:300]}
+                          for stage, info in case.stages.items() if info.get("status") == "failed"]}
+            for case in recent
+        ]
     async with mgr.pools.llm:
         answer = await asyncio.wait_for(mgr.llm.chat([
             {"role": "system", "content": (

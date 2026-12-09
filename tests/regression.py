@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--browser", action="store_true", help="build the frontend and test Chromium")
-    parser.add_argument("--docker", action="store_true", help="compile and simulate three models in MindCmd")
+    parser.add_argument("--docker", action="store_true", help="run the MindCmd regressions and both Harness target smoke tests")
     parser.add_argument("--live-llm", action="store_true", help="call the configured LLM in an isolated task")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

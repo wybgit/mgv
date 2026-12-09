@@ -215,11 +215,30 @@ async def test_manual_analysis_works_when_auto_analysis_disabled(pipeline):
     from app.api.jobs import create_jobs_router
 
     manager, store = pipeline
-    manager.llm = FixtureLLM([GOOD_IR, '{"category":"bad"}',
-                              '{"category":"pass","conclusion":"参考推理通过","advice":""}'])
+    class EvidenceLLM(FixtureLLM):
+        async def chat(self, messages, **kwargs):
+            if "NPU 验证结果分析师" in messages[0]["content"]:
+                assert "npu/oneclick.log" in messages[1]["content"]
+                assert "[exec_command] atc --soc_version=Hi3519DV500" in messages[1]["content"]
+                assert "generate/ir.json" in messages[1]["content"]
+                assert "同名张量 Y" in messages[1]["content"]
+            return await super().chat(messages, **kwargs)
+
+    manager.llm = EvidenceLLM([GOOD_IR, '{"category":"bad"}',
+                               '{"category":"pass","conclusion":"参考推理通过","advice":""}'])
     job_id = await manager.submit("归因验证", options())
     await manager._tasks[job_id]
     assert manager.jobs[job_id].analysis_status == "pending"
+    job = manager.jobs[job_id]
+    attempt = manager.case_dir(job, job.cases[0])
+    (attempt / "npu").mkdir()
+    (attempt / "npu" / "oneclick.log").write_text(
+        "\x1b[34m[exec_command] atc --soc_version=Hi3519DV500\x1b[0m\n" + "unrelated detail\n" * 1000
+    )
+    mindcmd_reference = attempt / "npu/workspace/model_test/output/project_test/dump/float/Y.0.123.npy"
+    mindcmd_reference.parent.mkdir(parents=True)
+    mindcmd_reference.write_bytes((attempt / "golden/Y.npy").read_bytes())
+    job.cases[0].stages["compare"] = {"status": "failed", "summary": {"failed_outputs": ["Y"]}}
     app = FastAPI()
     app.include_router(create_jobs_router(lambda: manager, lambda: store))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -231,6 +250,10 @@ async def test_manual_analysis_works_when_auto_analysis_disabled(pipeline):
     assert snapshot["status"] == "completed" and snapshot["analysis_status"] == "passed"
     assert snapshot["verdict"]["conclusion"] == "参考推理通过"
     assert (manager.job_dir(job_id) / "analysis" / "verdict.json").exists()
+    evidence = json.loads((manager.job_dir(job_id) / snapshot["verdict"]["evidence_path"]).read_text())
+    logs = next(item for item in evidence if item["path"].endswith("/npu/oneclick.log"))
+    assert logs["attempt"] == 0 and logs["job_id"] == job_id
+    assert "\x1b" not in logs["excerpt"] and len(logs["excerpt"]) <= 5850
 
 
 @pytest.mark.asyncio
@@ -300,3 +323,194 @@ async def test_real_docker_pipeline(pipeline, name, model, expected):
     metrics = case["stages"]["compare"]["summary"]
     assert metrics["outputs"] == metrics["expected_outputs"] == expected
     print(name, f"outputs={expected}", f"min_cosine={metrics['cosine']}")
+
+
+@pytest.mark.asyncio
+async def test_harness_api_runs_approved_conv_sweep(pipeline):
+    from fastapi import FastAPI
+
+    from app.api.harness import create_harness_router
+    from app.api.jobs import create_jobs_router
+    from app.harness.spec import ConvCase
+
+    manager, store = pipeline
+    scope = {
+        "resolutions": [[8, 8], [16, 20]], "input_channels": [2], "output_channels": [2],
+        "kernel_sizes": [1, 3], "strides": [1], "dilations": [1], "groups": [1], "paddings": ["same"],
+    }
+
+    class Planner:
+        async def chat(self, messages, **options):
+            assert messages[-1]["content"] == "验证 Conv"
+            assert options["structured"]
+            return json.dumps({"sweep": scope, "clarifications": []})
+
+    manager.llm = Planner()
+    app = FastAPI()
+    app.include_router(create_harness_router(lambda: manager))
+    app.include_router(create_jobs_router(lambda: manager, lambda: store))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        plan = await client.post("/api/harness/plan", json={"description": "验证 Conv"})
+        assert plan.status_code == 200 and plan.json()["sweep"] == scope
+        body = {"description": "验证 Conv", "campaign": {
+            "sweep": scope, "max_rounds": None, "max_cases": 8, "cases_per_round": 2, "retention": "failures",
+        }}
+        assert (await client.post("/api/harness/run", json={**body, "options": {"do_atc": True}})).status_code == 422
+        assert (await client.post("/api/harness/run", json={**body, "options": {"do_golden": False}})).status_code == 422
+        response = await client.post("/api/harness/run", json=body)
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        await asyncio.wait_for(manager._tasks[job_id], 30)
+        snapshot = (await client.get(f"/api/jobs/{job_id}")).json()
+        assert snapshot["status"] == "completed", snapshot
+        assert snapshot["harness_progress"] == {
+            "planned_cases": 4, "planned_pairs": 43, "covered_pairs": 43, "total_pairs": 43,
+            "admitted_cases": 4, "golden_passed": 4, "atc_passed": 0, "precision_passed": 0,
+            "active_round": None, "rounds_completed": 2, "stop_reason": "space_exhausted",
+        }
+        assert len({ConvCase(**c["harness_spec"]).key for c in snapshot["cases"]}) == 4
+        assert [c["harness_round"] for c in snapshot["cases"]] == [1, 1, 2, 2]
+        for case in manager.jobs[job_id].cases:
+            assert case.status == "passed", case.stages
+            attempt = manager.case_dir(manager.jobs[job_id], case)
+            evidence = json.loads((attempt / "harness-evidence.json").read_text())
+            assert evidence["round"] == case.harness_round
+            assert len(evidence["model_sha256"]) == len(evidence["inputs_sha256"]["X.bin"]) == 64
+            assert "onnx_build/model.onnx" in evidence["retention"]["removed"]
+            assert not (attempt / "onnx_build" / "model.onnx").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("target", "image"), [
+    ("Hi3516CV610", "mgv/qiankunbp-svp:5.0.3.17"),
+    ("Hi3519DV500", "swr.cn-north-4.myhuaweicloud.com/hi_spark/qiankunbp:2.1.0-atc-mindcmd"),
+])
+@pytest.mark.skipif(os.environ.get("MGV_E2E_DOCKER") != "1", reason="requires the local CV610 and 19DV500 Docker images")
+async def test_harness_compiles_and_compares_on_target(pipeline, target, image):
+    manager, _ = pipeline
+    config = {
+        "sweep": {
+            "resolutions": [[8, 12]], "input_channels": [3], "output_channels": [4],
+            "kernel_sizes": [3], "strides": [1], "dilations": [1], "groups": [1], "paddings": ["same"],
+        },
+        "target": target, "activation": "Relu", "max_rounds": 1, "max_cases": 1,
+        "cases_per_round": 1, "retention": "all",
+    }
+    opts = {**options(True, 0), "soc": target, "docker_image": image,
+            "precision": {"version": 1, "default": {"cosine_min": 0.95},
+                          "outputs": {"Y": {"atol": 0.1, "rtol": 0.1}}}}
+    job_id = await manager.submit_harness(f"{target} Conv smoke", config, opts)
+    await asyncio.wait_for(manager._tasks[job_id], 300)
+    job = manager.jobs[job_id]
+    case = job.cases[0]
+    assert case.status == "passed", case.stages
+    evidence = json.loads((manager.case_dir(job, case) / "harness-evidence.json").read_text())
+    assert evidence["target_evidence"]["target_attestation"] == "match"
+    assert evidence["target_evidence"]["observed_soc"] == target
+    assert evidence["backend"]["image_id"].startswith("sha256:")
+    assert job.harness_progress["precision_passed"] == 1
+    compare = json.loads((manager.case_dir(job, case) / "compare" / "report.json").read_text())
+    assert compare["precision_policy"]["version"] == 1
+    assert compare["tensors"]["Y"]["values_over_tolerance"] == 0
+    assert compare["simulator_shape_verified"]
+    assert compare["tensors"]["Y"]["simulator_shape"] == [1, 4, 8, 12]
+
+
+@pytest.mark.parametrize(("actual", "expected"), [
+    ("Hi3516CV610", "match"), ("Hi3519DV500", "mismatch"), (None, "unknown"),
+])
+def test_atc_target_evidence_uses_executed_command(tmp_path, actual, expected):
+    from app.harness.target import target_evidence
+
+    log = tmp_path / "oneclick.log"
+    lines = ["ATC banner example --soc_version=Hi3516CV610"]
+    if actual:
+        lines.append(f"[exec_command] /usr/local/Ascend/ascend-toolkit/6.10/bin/atc/bin/atc --soc_version='{actual}'")
+    log.write_text("\n".join(lines))
+    result = target_evidence(log, "Hi3516CV610")
+    assert result["target_attestation"] == expected
+    assert result["observed_soc"] == actual
+    assert result["atc_toolkits"] == (["6.10"] if actual else [])
+
+
+@pytest.mark.asyncio
+async def test_named_output_precision_policy_and_mapping_evidence(pipeline):
+    import numpy as np
+    from app.stages.compare import run_compare
+
+    manager, _ = pipeline
+    job = runner.Job(job_id="precision", prompt="", options={
+        "precision": {"default": {"cosine_min": 0.99, "atol": 0.1}, "outputs": {"B": {"atol": 0.01}}},
+    })
+    case = runner.Case(case_id="c0", job_id=job.job_id, name="two outputs", intent="")
+    folder = manager.case_dir(job, case)
+    (folder / "golden").mkdir(parents=True)
+    for name in ("A", "B"):
+        np.save(folder / "golden" / f"{name}.npy", np.array([[1.0, 2.0]], dtype=np.float32))
+        np.array([1.02, 2.04], dtype=np.float32).tofile(folder / f"{name}.0.1.bin")
+    case.npu_report = {"sim_dumps": [str(folder / f"{name}.0.1.bin") for name in ("B", "A")]}
+    with pytest.raises(RuntimeError, match="B: elementwise_tolerance"):
+        await run_compare(manager, job, case)
+    report = case.compare_result
+    assert report["mapping"] == "by_output_name" and not report["simulator_shape_verified"]
+    assert report["failed_outputs"] == ["B"]
+    assert report["tensors"]["A"]["pass"] and report["tensors"]["B"]["golden_shape"] == [1, 2]
+    assert report["tensors"]["B"]["threshold"] == 0.99
+    case.npu_report["sim_dumps"].append(str(folder / "unexpected.0.1.bin"))
+    with pytest.raises(ValueError, match="未预期的输出"):
+        await run_compare(manager, job, case)
+    assert case.compare_result["mapping"] == "invalid" and case.compare_result["outputs"] == 0
+    case.npu_report["sim_dumps"].pop()
+    case.npu_report["sim_output_shapes"] = {"A": [2, 1], "B": [1, 2]}
+    with pytest.raises(RuntimeError, match="A: shape_mismatch"):
+        await run_compare(manager, job, case)
+    assert case.compare_result["tensors"]["A"]["simulator_shape_matches"] is False
+    assert case.compare_result["tensors"]["B"]["simulator_shape_matches"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.environ.get("MGV_E2E_DOCKER") != "1", reason="requires both local MindCmd images")
+async def test_real_platform_probe_requires_observed_target(pipeline):
+    from app.harness.probe import RECIPES, probe_backend, load_probes
+
+    manager, _ = pipeline
+    good, other = await asyncio.gather(probe_backend(manager, "Hi3516CV610"),
+                                       probe_backend(manager, "Hi3519DV500"))
+    for result in (good, other):
+        assert result["ok"] and result["precision"]["pass"], result
+        assert result["requested_soc"] == result["observed_soc"]
+        assert result["atc_toolkits"] and result["image_id"].startswith("sha256:")
+    cached = await probe_backend(manager, "Hi3516CV610")
+    assert cached["cached"] and cached["tested_at"] == good["tested_at"]
+    wrong = await probe_backend(manager, "Hi3519DV500", good["image"])
+    assert wrong["failure"] == "target_mismatch" and not wrong["ok"]
+    assert wrong["observed_soc"] == "Hi3516CV610"
+    assert load_probes()["Hi3519DV500"]["failure"] == "target_mismatch"
+    from app.harness.probe import probe_evidence
+
+    preserved = await probe_backend(manager, "Hi3519DV500")
+    assert preserved["ok"] and preserved["cached"] and preserved["tested_at"] == other["tested_at"]
+    results = await asyncio.gather(*(probe_backend(manager, target, recipe=recipe)
+        for target in ("Hi3516CV610", "Hi3519DV500")
+        for recipe in RECIPES if recipe != "conv"))
+    for result in results:
+        assert result["observed_soc"] == result["requested_soc"], result
+        assert result["ok"], result
+        assert len(result["precision"]["outputs"]) == (2 if result["recipe"] == "dual_output_conv" else 1)
+        recipe = result["recipe"]
+        if recipe in ("asymmetric_conv", "maxpool"):
+            fixture = result["fixture"]
+            expected = {
+                "asymmetric_conv": ("Conv", [3, 3], [0, 0, 1, 1], [1, 4, 4, 6]),
+                "maxpool": ("MaxPool", [2, 3], [0, 0, 0, 0], [1, 3, 4, 5]),
+            }[recipe]
+            node, = fixture["nodes"]
+            kind, kernel, pads, shape = expected
+            assert node["op_type"] == kind
+            assert node["attributes"]["kernel_shape"] == kernel
+            assert node["attributes"]["pads"] == pads
+            assert node["attributes"]["strides"] == [2, 2]
+            assert fixture["inputs"] == [{"name": "X", "shape": [1, 3, 8, 12], "dtype": "float32"}]
+            assert fixture["outputs"] == [{"name": "Y", "shape": shape, "dtype": "float32"}]
+            assert result["precision"]["outputs"]["Y"]["shape_matches"] is True
+    assert len(probe_evidence("Hi3519DV500", other["image_id"])) == len(RECIPES)

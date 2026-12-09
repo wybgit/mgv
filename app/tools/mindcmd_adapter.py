@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import glob as _glob
+import re as _re
 import shlex
+from collections import deque
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,14 +31,6 @@ def _find_one(pattern: str) -> Path | None:
     return Path(matches[-1]) if matches else None
 
 
-def _last_error(text: str, n: int = 400) -> str:
-    lines = [l for l in text.splitlines()
-             if "error" in l.lower() or "ERROR" in l]
-    tail = lines[-5:] if lines else text.splitlines()[-5:]
-    return "\n".join(tail)[:n]
-
-
-import re as _re
 _ANSI_RE = _re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -47,6 +41,38 @@ def _clean_log_line(line: str) -> str:
         segs = [s for s in line.split("\r") if s.strip()]
         line = segs[-1] if segs else ""
     return line.rstrip()
+
+
+_ATC_FAILURE = _re.compile(
+    r"\b(?:(?:invoke|run)\s+atc\s+failed|atc\s+(?:conversion|compile)\s+failed)\b", _re.IGNORECASE)
+_SIM_FAILURE = _re.compile(
+    r"\b(?:funcsim\s+(?:failed\b|error\s*[:：])|failed\s+to\s+(?:execute|invoke|run)\s+funcsim\b)",
+    _re.IGNORECASE)
+
+
+def _oneclick_failure(log: Path, returncode: int) -> ToolError | None:
+    tail = deque(maxlen=5)
+    errors = deque(maxlen=5)
+    simulation_failure = ""
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            line = _clean_log_line(raw)
+            if not line:
+                continue
+            if _ATC_FAILURE.search(line):
+                return ToolError("conversion_rejected", f"ATC 拒绝转换（退出码 {returncode}）: {line[:400]}")
+            if not simulation_failure and _SIM_FAILURE.search(line):
+                simulation_failure = line[:400]
+            if returncode:
+                tail.append(line[:400])
+                if "error" in line.lower():
+                    errors.append(line[:400])
+    if simulation_failure:
+        return ToolError("simulation_failed", f"仿真失败（退出码 {returncode}）: {simulation_failure}")
+    if returncode:
+        diagnostic = "\n".join(errors or tail)[-400:]
+        return ToolError("tool_failed", f"oneclick 退出码 {returncode}: {diagnostic}")
+    return None
 
 
 def _publish_log_lines(lines: list[bytes], on_log) -> None:
@@ -101,6 +127,28 @@ async def resolve_image(image: str) -> str:
     return await docker_output("image", "inspect", "--format", "{{.Id}}", "--", validate_image(image))
 
 
+_OUTPUT_DESC = _re.compile(r"output desc\[\d+\]\s+name\[([^]]+)\],\s*shape\[([\d,\s]+)\]",
+                           _re.IGNORECASE)
+
+
+def read_simulator_shapes(log: Path) -> dict[str, list[int]]:
+    if not log.is_file():
+        return {}
+    shapes: dict[str, list[int]] = {}
+    conflicts: set[str] = set()
+    with log.open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            match = _OUTPUT_DESC.search(line)
+            if not match:
+                continue
+            name, dimensions = match.groups()
+            values = [int(value) for value in dimensions.split(",") if value.strip()]
+            if name in shapes and shapes[name] != values:
+                conflicts.add(name)
+            shapes[name] = values
+    return {name: values for name, values in shapes.items() if name not in conflicts}
+
+
 class MindcmdTool:
     name = "mindcmd"
     socs = ["Hi3519DV500", "Hi3516DV500"]
@@ -125,8 +173,12 @@ class MindcmdTool:
         input_list = shlex.quote(";".join(p.name for p in input_bins))
         model_name = shlex.quote(model.name)
         script = (
+            # The 19DV500 MindCmd image uses ~/Ascend although its toolkit is installed under /usr/local.
+            "if [ ! -e /root/Ascend ] && [ -d /usr/local/Ascend/ascend-toolkit/svp_latest ]; then"
+            " ln -s /usr/local/Ascend /root/Ascend; fi; "
             "mkdir -p /output/run && cp " + shlex.quote(f"/input/{model.name}") + " " + copy_list
             + " /output/run/ && cd /output/run"
+            + " && { printf 'MGV_MINDCMD_VERSION '; mindcmd --version 2>/dev/null || true; }"
             + f" && mindcmd oneclick onnx -m {model_name} -i {input_list}"
             + " --input_type=FP32"
             + "; __rc=$?; find /root/MindCmd-WorkSpace -name latest_result"
@@ -183,13 +235,9 @@ class MindcmdTool:
             await self._rm(container)
 
         report = {"kind": self.name, "soc": soc, "image": image, "image_id": image_id, "exit_code": rc}
-        if rc != 0:
-            text = log_path.read_text("utf-8", "replace")
-            if ("[ERROR][" in text or "Invoke ATC failed" in text
-                    or ("ATC" in text and "failed" in text.lower())):
-                raise ToolError("conversion_rejected",
-                                f"ATC 拒绝转换（退出码 {rc}）: " + _last_error(text))
-            raise ToolError("tool_failed", f"oneclick 退出码 {rc}: " + _last_error(text))
+        failure = _oneclick_failure(log_path, rc)
+        if failure is not None:
+            raise failure
 
         project = _find_one(str(workspace / "model_*/output/project_*"))
         release_om = (_find_one(str(workspace / "model_*/output/project_*/atc/release/*.om"))
@@ -200,8 +248,11 @@ class MindcmdTool:
         sim_dumps = sorted((project / "dump" / "funcsim" / "trap").glob("*.bin"))
         if not sim_dumps:
             raise ToolError("adapter_error", "退出 0 但缺少仿真输出 dump")
+        debug = project.parent.parent / "bin" / "funcsim_debug.log"
+        shapes = read_simulator_shapes(debug)
         report.update({"om_path": str(release_om), "sim_dump": str(sim_dumps[-1]), "sim_dumps": [str(path) for path in sim_dumps],
-                        "project_dir": str(project)})
+                       "project_dir": str(project), "sim_output_shapes": shapes,
+                       "sim_shape_source": str(debug) if shapes else None})
         return report
 
     @staticmethod

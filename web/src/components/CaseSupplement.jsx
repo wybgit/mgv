@@ -64,19 +64,21 @@ export function CaseSupplement({ jobId, scenarios, executing, onApplied }) {
             </button>
           </form>
           {preview && (preview.candidates.length ? (
-            <div class="supplement-candidates">
+            <div class="supplement-preview">
+              <div class="supplement-candidates job-reading-region" role="region" aria-label="候选用例" tabIndex={0}>
               {preview.candidates.map((item, index) => (
                 <div class="scenario-row" key={item.display_name}>
                   <label>
                     <input type="checkbox" checked={selected.includes(index)} disabled={!!busy}
                       onChange={(e) => setSelected(e.target.checked ? [...selected, index] : selected.filter((n) => n !== index))} />
-                    {item.display_name}
+                    <span>{item.display_name}</span>
                   </label>
                   <p>{item.intent}</p>
                   <p class="dim">补足缺口 · {item.gap || item.intent}</p>
                   <details><summary>生成 Prompt</summary><pre class="case-prompt-history">{item.rebuild_prompt}</pre></details>
                 </div>
               ))}
+              </div>
               <button type="button" class="btn primary" disabled={!selected.length || !!busy || executing}
                 onClick={() => request("apply", { token: preview.token, indexes: selected })}>
                 {busy === "apply" ? "正在加入…" : "加入并执行（" + selected.length + "）"}

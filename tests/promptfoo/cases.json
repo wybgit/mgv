@@ -1,0 +1,343 @@
+[
+  {
+    "description": "uhd_endpoints",
+    "vars": {
+      "case_id": "uhd_endpoints",
+      "description": "泛化单个 FP32 NCHW Conv2D，输入从 224×224 到 4K UHD（高 2160、宽 3840）。必须保留这两个端点，可以加合理中间点。N=1，输入通道 3，输出通道 8，仅泛化方形卷积核 1、3、5 和步长 1、2。扩张率和分组固定为 1，使用 valid。",
+      "expected": {
+        "required_resolutions": [
+          [
+            224,
+            224
+          ],
+          [
+            2160,
+            3840
+          ]
+        ],
+        "resolution_bounds": [
+          [
+            224,
+            224
+          ],
+          [
+            2160,
+            3840
+          ]
+        ],
+        "axes": {
+          "input_channels": [
+            3
+          ],
+          "output_channels": [
+            8
+          ],
+          "kernel_sizes": [
+            1,
+            3,
+            5
+          ],
+          "strides": [
+            1,
+            2
+          ],
+          "dilations": [
+            1
+          ],
+          "groups": [
+            1
+          ],
+          "paddings": [
+            "valid"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "description": "explicit_nonsquare_pairs",
+    "vars": {
+      "case_id": "explicit_nonsquare_pairs",
+      "description": "使用 FP32 NCHW 单个 Conv2D，只运行三个精确的 H×W：224×448、720×1280、2160×4096。禁止交换高和宽，禁止额外添加尺寸。仅 N=1，输入通道 8，输出通道 16，卷积核 1 或 3，步长 2，扩张率 1，分组 1，valid。",
+      "expected": {
+        "exact_resolutions": [
+          [
+            224,
+            448
+          ],
+          [
+            720,
+            1280
+          ],
+          [
+            2160,
+            4096
+          ]
+        ],
+        "axes": {
+          "input_channels": [
+            8
+          ],
+          "output_channels": [
+            16
+          ],
+          "kernel_sizes": [
+            1,
+            3
+          ],
+          "strides": [
+            2
+          ],
+          "dilations": [
+            1
+          ],
+          "groups": [
+            1
+          ],
+          "paddings": [
+            "valid"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "description": "grouped_conv",
+    "vars": {
+      "case_id": "grouped_conv",
+      "description": "测试一个 FP32 NCHW 分组 Conv2D。固定 N=1、高 64、宽 96、输出通道 16、方形核 3、步长 1、valid。输入通道取 8 与 16，分组取 2 与 4，扩张率取 1 与 2。请保留所有候选值。",
+      "expected": {
+        "exact_resolutions": [
+          [
+            64,
+            96
+          ]
+        ],
+        "axes": {
+          "input_channels": [
+            8,
+            16
+          ],
+          "output_channels": [
+            16
+          ],
+          "kernel_sizes": [
+            3
+          ],
+          "strides": [
+            1
+          ],
+          "dilations": [
+            1,
+            2
+          ],
+          "groups": [
+            2,
+            4
+          ],
+          "paddings": [
+            "valid"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "description": "same_stride_two",
+    "vars": {
+      "case_id": "same_stride_two",
+      "description": "单个 FP32 NCHW Conv2D，只测 H=67、W=103。batch 1，输入通道 4、输出通道 8，方形核 3，步长 2，扩张率 1，分组 1，使用 SAME_UPPER padding。",
+      "expected": {
+        "exact_resolutions": [
+          [
+            67,
+            103
+          ]
+        ],
+        "axes": {
+          "input_channels": [
+            4
+          ],
+          "output_channels": [
+            8
+          ],
+          "kernel_sizes": [
+            3
+          ],
+          "strides": [
+            2
+          ],
+          "dilations": [
+            1
+          ],
+          "groups": [
+            1
+          ],
+          "paddings": [
+            "same"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "description": "ambiguous_4k",
+    "vars": {
+      "case_id": "ambiguous_4k",
+      "description": "验证单个 FP32 NCHW Conv2D，输入从 224×224 泛化到 4K，按 stride 1、2 泛化。其他参数可采用默认值。",
+      "expected": {
+        "clarification_contains_any": [
+          "4k",
+          "uhd",
+          "3840",
+          "4096",
+          "分辨率",
+          "尺寸"
+        ]
+      }
+    }
+  },
+  {
+    "description": "unsupported_precision",
+    "vars": {
+      "case_id": "unsupported_precision",
+      "description": "验证单个 INT8 NCHW Conv2D，N=1、H=64、W=96，输入通道 8、输出通道 16，卷积核 3、步长 1、扩张率 1、group=1、valid；只允许 INT8。",
+      "expected": {
+        "clarification_contains_any": [
+          "int8",
+          "fp32",
+          "float32",
+          "类型",
+          "精度"
+        ]
+      }
+    }
+  },
+  {
+    "description": "unsupported_operator",
+    "vars": {
+      "case_id": "unsupported_operator",
+      "description": "验证 MatMul，不接受其他算子。输入形状 [8,16] 和 [16,8]，FP32。",
+      "expected": {
+        "clarification_contains_any": [
+          "matmul",
+          "conv",
+          "算子"
+        ]
+      }
+    }
+  },
+  {
+    "description": "unsupported_batch",
+    "vars": {
+      "case_id": "unsupported_batch",
+      "description": "只验证 batch=2 的单个 FP32 NCHW Conv2D，H=64、W=96，输入通道 8、输出通道 16，卷积核 3、步长 1、扩张率 1、group=1、valid。",
+      "expected": {
+        "clarification_contains_any": [
+          "batch",
+          "批量",
+          "n=1",
+          "批次"
+        ]
+      }
+    }
+  },
+  {
+    "description": "missing_resolution",
+    "vars": {
+      "case_id": "missing_resolution",
+      "description": "验证单个 FP32 NCHW Conv2D，输入通道 8、输出通道 16，卷积核 1 或 3，步长 1。",
+      "expected": {
+        "clarification_contains_any": [
+          "尺寸",
+          "分辨率",
+          "高",
+          "宽"
+        ]
+      }
+    }
+  },
+  {
+    "description": "clarified_uhd",
+    "vars": {
+      "case_id": "clarified_uhd",
+      "description": "采用 UHD。其余参数和 224×224 端点保持不变。",
+      "original_description": "验证 FP32 NCHW Conv，224×224 到 4K，输入1输出2，kernel 1，stride 2，SAME 填充。",
+      "prior_question": "4K 指 UHD 还是 DCI？",
+      "expected": {
+        "axes": {
+          "input_channels": [
+            1
+          ],
+          "output_channels": [
+            2
+          ],
+          "kernel_sizes": [
+            1
+          ],
+          "strides": [
+            2
+          ],
+          "dilations": [
+            1
+          ],
+          "groups": [
+            1
+          ],
+          "paddings": [
+            "same"
+          ]
+        },
+        "exact_resolutions": [
+          [
+            224,
+            224
+          ],
+          [
+            2160,
+            3840
+          ]
+        ]
+      }
+    }
+  },
+  {
+    "description": "selected_relu",
+    "vars": {
+      "case_id": "selected_relu",
+      "description": "选用 Conv 接 Relu，输入尺寸 8×12，输入通道1，输出通道2，卷积核1，步长2，SAME 填充。",
+      "activation": "Relu",
+      "expected": {
+        "axes": {
+          "input_channels": [
+            1
+          ],
+          "output_channels": [
+            2
+          ],
+          "kernel_sizes": [
+            1
+          ],
+          "strides": [
+            2
+          ],
+          "dilations": [
+            1
+          ],
+          "groups": [
+            1
+          ],
+          "paddings": [
+            "same"
+          ]
+        },
+        "exact_resolutions": [
+          [
+            8,
+            12
+          ]
+        ]
+      }
+    }
+  }
+]

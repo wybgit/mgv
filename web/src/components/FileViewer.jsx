@@ -1,42 +1,36 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { X, Download, Box } from "lucide-preact";
 import { GraphPane } from "./GraphPane.jsx";
 
 /** 产物查看抽屉：json/npy/bin/txt 富预览，onnx 内嵌 netron，其余下载。 */
 export function FileViewer({ jobId, file, onClose }) {
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const drawer = useRef(null);
+  useLayoutEffect(() => { drawer.current.showModal(); }, []);
 
-  if (!file) return null;
   const name = file.path.split("/").pop();
   const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
   const src = `/api/jobs/${jobId}/files?path=${encodeURIComponent(file.path)}`;
 
   return (
-    <div class="fv-mask" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="fv">
-        <header class="fv-head">
-          <Box size={16} />
-          <b class="mono">{file.path.split("/").slice(-3).join("/")}</b>
-          <span class="dim fv-size">{fmtSize(file.size)}</span>
-          <span class="grow" />
-          <a class="btn tiny" href={`${src}&mode=download`} download><Download size={13} /> 下载</a>
-          <button class="icon-btn" onClick={onClose} title="关闭 (Esc)"><X size={16} /></button>
-        </header>
-        <div class="fv-body">
-          {ext === ".onnx" ? <NetronView src={src} name={name} />
-            : ext === ".npy" ? <NpyView src={src} />
-            : ext === ".json" ? <JsonView src={src} />
-            : ext === ".bin" ? <BinView src={src} />
-            : ext === ".dot" ? <DotView jobId={jobId} file={file} />
-            : ext === ".om" ? <div class="empty">om 模型为 NPU 专用格式，请下载后用 ATC 工具链查看</div>
-            : <TxtView src={src} />}
-        </div>
+    <dialog class="fv" ref={drawer} aria-labelledby="file-viewer-title" onClose={onClose}
+      onClick={(e) => { if (e.target === e.currentTarget) drawer.current.close(); }}>
+      <header class="fv-head">
+        <Box size={16} />
+        <b class="mono fv-title" id="file-viewer-title" title={file.path}>{name}</b>
+        <span class="dim fv-size">{fmtSize(file.size)}</span>
+        <a class="btn tiny" href={`${src}&mode=download`} download><Download size={13} /> 下载</a>
+        <button type="button" class="icon-btn" onClick={() => drawer.current.close()} title="关闭 (Esc)"><X size={16} /></button>
+      </header>
+      <div class="fv-body">
+        {ext === ".onnx" ? <NetronView src={src} name={name} />
+          : ext === ".npy" ? <NpyView src={src} />
+          : ext === ".json" ? <JsonView src={src} />
+          : ext === ".bin" ? <BinView src={src} />
+          : ext === ".dot" ? <DotView jobId={jobId} file={file} />
+          : ext === ".om" ? <div class="empty">om 模型为 NPU 专用格式，请下载后用 ATC 工具链查看</div>
+          : <TxtView src={src} />}
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -47,18 +41,33 @@ function fmtSize(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function useFetchJson(src) {
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState(null);
+function usePreview(src, mode = "json") {
+  const [request, setRequest] = useState(0);
+  const [result, setResult] = useState(null);
+
   useEffect(() => {
-    let alive = true;
-    setData(null); setErr(null);
-    fetch(src).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d) => alive && setData(d))
-      .catch((e) => alive && setErr(String(e)));
-    return () => { alive = false; };
-  }, [src]);
-  return { data, err };
+    const controller = new AbortController();
+    fetch(src, { signal: controller.signal })
+      .then(async (response) => {
+        if (response.status === 404) throw new Error("文件不存在或已清理（HTTP 404）");
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        if (response.headers.get("content-type")?.includes("text/html")) throw new Error("响应格式不正确");
+        const data = mode === "text" ? await response.text() : await response.json();
+        if (!controller.signal.aborted) setResult({ src, request, data });
+      })
+      .catch((cause) => { if (!controller.signal.aborted) setResult({ src, request, error: cause.message }); });
+    return () => controller.abort();
+  }, [src, mode, request]);
+
+  const current = result?.src === src && result?.request === request ? result : null;
+  return { ...current, loading: current === null, retry: () => setRequest((n) => n + 1) };
+}
+
+function PreviewError({ error, retry }) {
+  return <div class="section-actions">
+    <span class="err" role="alert">文件预览加载失败（{error}）</span>
+    <button type="button" class="btn tiny" onClick={retry}>重试预览</button>
+  </div>;
 }
 
 /** ONNX → netron 内嵌（本地 /netron 静态前端，?url= 加载模型字节）。 */
@@ -70,9 +79,9 @@ function NetronView({ src, name }) {
 }
 
 function NpyView({ src }) {
-  const { data, err } = useFetchJson(src);
-  if (err) return <div class="err">加载失败 {err}</div>;
-  if (!data) return <Loading />;
+  const { data, error, loading, retry } = usePreview(src);
+  if (error) return <PreviewError error={error} retry={retry} />;
+  if (loading) return <Loading />;
   return (
     <div class="npy-view">
       <div class="metrics">
@@ -91,26 +100,41 @@ function NpyView({ src }) {
 }
 
 function JsonView({ src }) {
-  const { data, err } = useFetchJson(src);
+  const { data, error, loading, retry } = usePreview(src);
   const [folded, setFolded] = useState(false);
-  if (err) return <div class="err">加载失败 {err}</div>;
-  if (!data) return <Loading />;
-  const payload = data.kind ? data : data.data ?? data; // 兼容 kind 包装
+  const [copyStatus, setCopyStatus] = useState("");
+  if (error) return <PreviewError error={error} retry={retry} />;
+  if (loading) return <Loading />;
+  const payload = data?.kind === "json" ? data.data : data;
+  const copy = async () => {
+    setCopyStatus("busy");
+    try {
+      if (!navigator.clipboard) throw new Error("剪贴板不可用");
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("failed");
+    }
+  };
   return (
     <div class="json-view">
       <div class="json-toolbar">
-        <button class="btn tiny" onClick={() => setFolded(!folded)}>{folded ? "展开全部" : "折叠"}</button>
-        <button class="btn tiny" onClick={() => navigator.clipboard?.writeText(JSON.stringify(payload, null, 2))}>复制</button>
+        <button type="button" class="btn tiny" onClick={() => setFolded(!folded)}>{folded ? "展开全部" : "折叠"}</button>
+        <button type="button" class="btn tiny" onClick={copy} disabled={copyStatus === "busy"}>
+          {copyStatus === "busy" ? "复制中…" : "复制"}
+        </button>
       </div>
+      {copyStatus === "copied" && <div class="dim" role="status">已复制 JSON</div>}
+      {copyStatus === "failed" && <div class="err" role="alert">复制失败，请选中文本手动复制。</div>}
       <pre class="term json-code" dangerouslySetInnerHTML={{ __html: jsonHighlight(payload, folded) }} />
     </div>
   );
 }
 
 function BinView({ src }) {
-  const { data, err } = useFetchJson(src);
-  if (err) return <div class="err">加载失败 {err}</div>;
-  if (!data) return <Loading />;
+  const { data, error, loading, retry } = usePreview(src);
+  if (error) return <PreviewError error={error} retry={retry} />;
+  if (loading) return <Loading />;
   return (
     <div class="npy-view">
       <div class="metrics">
@@ -131,32 +155,19 @@ function BinView({ src }) {
 }
 
 function TxtView({ src }) {
-  const [text, setText] = useState(null);
-  const [err, setErr] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    fetch(src).then((r) => (r.ok ? r.text() : Promise.reject(r.status)))
-      .then((t) => alive && setText(t))
-      .catch((e) => alive && setErr(String(e)));
-    return () => { alive = false; };
-  }, [src]);
-  if (err) return <div class="err">加载失败 {err}</div>;
-  if (text == null) return <Loading />;
-  return <pre class="term txt-view">{cleanLog(text)}</pre>;
+  const { data, error, loading, retry } = usePreview(src, "text");
+  if (error) return <PreviewError error={error} retry={retry} />;
+  if (loading) return <Loading />;
+  return <pre class="term txt-view">{cleanLog(data)}</pre>;
 }
 
-/** ATC 中间图 dot 文件 → GraphPane（图/源码切换 + 缩放）。 */
+/** ATC 中间图的图像和 DOT 源码可以分别重试。 */
 function DotView({ jobId, file }) {
-  const fileSrc = `/api/jobs/${jobId}/files?path=${encodeURIComponent(file.path)}`;
+  const path = encodeURIComponent(file.path);
   return (
-    <GraphPane
-      title={file.path.split("/").pop()}
-      dotUrl={fileSrc}
-      fetchSvg={async () => {
-        const r = await fetch(`/api/jobs/${jobId}/render-dot?path=${encodeURIComponent(file.path)}`);
-        if (!r.ok) throw new Error(await r.text().catch(() => `HTTP ${r.status}`));
-        return r.text();
-      }} />
+    <GraphPane title={file.path.split("/").pop()}
+      svgUrl={"/api/jobs/" + jobId + "/render-dot?path=" + path}
+      dotUrl={"/api/jobs/" + jobId + "/files?path=" + path} />
   );
 }
 
@@ -166,7 +177,7 @@ export function cleanLog(text) {
 }
 
 function Loading() {
-  return <div class="empty">加载中…</div>;
+  return <div class="empty" role="status">正在加载文件预览…</div>;
 }
 
 function fmtNum(v) {

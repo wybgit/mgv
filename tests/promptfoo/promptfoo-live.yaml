@@ -1,0 +1,18 @@
+description: mgv ATC Conv 意图 Prompt 对比
+prompts:
+  - '{{description}}'
+providers:
+  - id: file://provider.py:live
+    label: baseline
+    config:
+      revision: baseline
+  - id: file://provider.py:live
+    label: current
+    config:
+      revision: current
+defaultTest:
+  assert:
+    - type: is-json
+    - type: python
+      value: file://assertions.py:check_intent
+tests: file://cases.json

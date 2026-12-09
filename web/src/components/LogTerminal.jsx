@@ -70,10 +70,14 @@ export function LogTerminal({ logs, height = 260, title, llm = false, running = 
 }
 
 export function JobLLMLog({ logs, stage, running, title }) {
+  const details = useRef(null);
+  useLayoutEffect(() => {
+    if (running && details.current) details.current.open = true;
+  }, [running]);
   const stageLogs = logs.filter((line) => line.stage === stage);
   if (!stageLogs.length && !running) return null;
   return (
-    <details class="card job-llm-log" open={running || undefined}>
+    <details class="card job-llm-log" ref={details}>
       <summary>{title}</summary>
       <LogTerminal logs={stageLogs} llm running={running} height={200} />
     </details>

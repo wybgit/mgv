@@ -1,0 +1,12 @@
+description: mgv ATC Conv 意图规格离线回归
+prompts:
+  - '{{description}}'
+providers:
+  - id: file://provider.py:fixture
+    label: offline-fixture
+defaultTest:
+  assert:
+    - type: is-json
+    - type: python
+      value: file://assertions.py:check_intent
+tests: file://cases.json
