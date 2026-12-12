@@ -13,6 +13,7 @@ const SECTIONS = [
     ["do_convert", "生成 ONNX", "check"], ["do_golden", "golden 推理", "check"],
     ["do_atc", "模型转换", "check"], ["do_funcsim", "指令仿真", "check"],
     ["do_analyze", "执行结束后自动 AI 归因", "check"], ["retry_budget", "每个用例的自动修复次数", "number"],
+    ["force_discussion", "全自动任务强制开启讨论", "check"],
   ]},
   { key: "pools", title: "并发池", fields: [
     ["llm_concurrency", "LLM 并发", "number"], ["docker_concurrency", "Docker 并发", "number"],
@@ -240,6 +241,8 @@ export function Settings() {
   const [docker, setDocker] = useState(null);
   const [probing, setProbing] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [gitProbe, setGitProbe] = useState(null);
+  const [checkingGit, setCheckingGit] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -322,6 +325,26 @@ export function Settings() {
     }
   };
 
+  const testGit = async () => {
+    setCheckingGit(true);
+    setGitProbe(null);
+    try {
+      const response = await fetch("/api/git-cases/test", { method: "POST" });
+      const result = await readJson(response, "Git 仓库连接失败");
+      setGitProbe({ text: result.branch_exists ? "已连接，可读取 " + result.branch + " 分支"
+        : "已连接，首次上传将创建 " + result.branch + " 分支" });
+    } catch (e) {
+      setGitProbe({ error: true, text: requestError(e, "Git 仓库连接失败") });
+    } finally {
+      setCheckingGit(false);
+    }
+  };
+  const git = cfg.git_cases || {};
+  const updateGit = (key, value) => {
+    setGitProbe(null);
+    set("git_cases", key, value);
+  };
+
   const testLLM = async () => {
     if (testingLLM || saving) return;
     setTestingLLM(true);
@@ -385,6 +408,19 @@ export function Settings() {
       {dirty && <div class="card msg warn">有未保存修改</div>}
       <div class="settings-grid">
         <Card as="section" className="card task-panel settings-panel">
+          <h3>用例 Git 仓库</h3>
+          <label class="settings-endpoint-field">Git 仓库地址
+            <Input value={git.url || ""} onInput={(e) => updateGit("url", e.target.value)}
+              placeholder="https://github.com/wybgit/ai-test-testcases.git" />
+          </label>
+          <label>Git 分支<Input value={git.branch ?? "main"} onInput={(e) => updateGit("branch", e.target.value)} /></label>
+          <label>用例工程目录<Input value={git.project ?? "mgv"} onInput={(e) => updateGit("project", e.target.value)} /></label>
+          <p class="dim">上传目录为 projects/{git.project || "mgv"}/任务 ID。服务端 Git 凭据用于读取和推送，写权限在上传时确认。</p>
+          <button type="button" class="btn" disabled={dirty || saving || checkingGit || !git.url}
+            onClick={testGit}>{checkingGit ? "连接检查中…" : "检查 Git 连接"}</button>
+          {gitProbe && <p class={gitProbe.error ? "err" : "dim"} role={gitProbe.error ? "alert" : "status"}>{gitProbe.text}</p>}
+        </Card>
+        <Card as="section" className="card task-panel settings-panel">
           <h3>Docker 模型验证后端</h3>
           <label class="settings-image-field">验证镜像
             <Input type="text" value={cfg.npu.image} onInput={(e) => set("npu", "image", e.target.value)}
@@ -413,6 +449,7 @@ export function Settings() {
                       step="any" onChange={(e) => set(sec.key, k, kind === "number" ? +e.target.value : e.target.value)} />}
               </label>
             ))}
+            {sec.key === "verify" && <p class="dim">开启后，新提交的全自动任务即使判为简单，也会进行 A/B 审核，仍遵守任务的讨论轮数上限。</p>}
             {apiKeyInput(sec)}
           </Card>
         ))}

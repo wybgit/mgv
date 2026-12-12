@@ -1,9 +1,9 @@
-.job-detail, .job-overview {
+.job-detail, .job-overview, .case-detail {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.job-detail .task-panel, .job-overview .task-panel {
+.job-detail .task-panel, .job-overview .task-panel, .case-detail .task-panel {
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -53,8 +53,11 @@
   table-layout: fixed;
 }
 
-.job-detail .case-list th:nth-child(1) { width: 36%; }
-.job-detail .case-list th:nth-child(2) { width: 24%; }
+.job-detail .case-list th.case-list-name { width: 36%; }
+.job-detail .case-list th.case-list-group { width: 24%; }
+.job-detail .case-list th.case-git-select { width: 48px; }
+.job-detail .case-list .case-list-task { color: var(--text-2); }
+.job-detail .case-list .case-list-intent { color: var(--muted); }
 
 .overview-hero {
   margin-bottom: 14px;
@@ -81,15 +84,44 @@
 .overview-metric-pass { color: var(--success); }
 .overview-metric-fail { color: var(--failure); }
 
-.overview-priority {
+.overview-precision h2 { margin: 0; font-size: 17px; }
+.overview-failure-actions { margin-top: 10px; }
+.overview-coverage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 102px), 1fr));
+  gap: 8px;
   margin-bottom: 14px;
-  align-items: start;
 }
-.overview-priority > .card { min-width: 0; margin-bottom: 0; padding: 14px; }
-.overview-priority h2 { margin: 0; font-size: 17px; }
+.coverage-step {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+  text-align: start;
+  padding: 9px 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+.coverage-step strong { font-size: 19px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.coverage-step small { color: var(--muted); }
+.coverage-step[aria-pressed="true"], .coverage-step:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.project-report-meta, .case-result-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  min-width: 0;
+}
+.case-result h2, .case-analysis h2 { font-size: 17px; }
+.case-analysis summary { cursor: pointer; }
+.case-analysis summary h2 { display: inline; margin-inline: 5px 10px; }
+.case-analysis-content { margin-top: 12px; min-width: 0; overflow-wrap: anywhere; }
+.case-reproduction { display: grid; justify-items: start; gap: 10px; }
+.case-reproduction details[open] summary { margin-bottom: 8px; }
 .overview-verdict { border-inline-start: 3px solid var(--accent); }
 .overview-verdict-conclusion { margin: 0 0 8px; line-height: 1.6; }
 .overview-verdict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -109,10 +141,6 @@
 .overview-precision-values dd { font-size: clamp(13px, 1.35vw, 21px); font-weight: 680; }
 .overview-precision-limits { padding-top: 7px; border-top: 1px solid var(--line); }
 .job-overview .result-grid .precision-summary { white-space: normal; }
-@media (min-width: 1000px) {
-  .overview-priority { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
-}
-
 .overview-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -130,6 +158,16 @@
 .overview-precision-row-details[open] > summary { margin-bottom: 4px; }
 .overview-case-evidence { margin-top: 4px; font-size: 12px; }
 .overview-filter-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.overview-group-filter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+}
 
 .job-overview .pipeline-status {
   display: grid;
@@ -181,8 +219,8 @@
 .overview-fail-filter { color: var(--failure); }
 .job-overview #overview-results { scroll-margin-block-start: 12px; }
 
-.job-overview .result-grid th:first-child,
-.job-overview .result-grid td:first-child {
+.job-overview .result-grid.show-stages th:first-child,
+.job-overview .result-grid.show-stages td:first-child {
   min-width: 120px;
   width: clamp(120px, 30vw, 244px);
   max-width: clamp(120px, 30vw, 244px);
@@ -193,9 +231,14 @@
   border-inline-end: 1px solid var(--line);
 }
 
-.job-overview .result-grid th:first-child { background: var(--surface-2); }
-.job-overview .result-grid td:first-child { background: var(--surface); }
-.job-overview .result-grid tr.rowlink:hover td:first-child { background: var(--surface-2); }
+.job-overview .result-grid.show-stages th:first-child { background: var(--surface-2); z-index: 1; }
+.job-overview .result-grid.show-stages td:first-child { background: var(--surface); }
+.job-overview .result-grid.show-stages tr.rowlink:hover td:first-child { background: var(--surface-2); }
+.job-overview .result-grid.show-stages .result-stage-column { text-align: center; white-space: nowrap; }
+.job-overview .result-grid:not(.show-stages) th:first-child { width: 44%; }
+.job-overview .result-grid:not(.show-stages) th.result-status { width: 23%; }
+.job-overview .result-grid .result-name { overflow-wrap: anywhere; }
+.result-scope { margin-top: 3px; font-size: 11px; }
 
 .job-action-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -237,6 +280,33 @@
   overscroll-behavior: contain;
 }
 
+.git-case-dialog .job-action-body { display: grid; gap: 12px; }
+.git-case-dialog input[type="search"] { width: 100%; }
+.git-case-dialog .primary { justify-self: start; }
+.git-destination { overflow-wrap: anywhere; }
+.git-case-items { display: grid; list-style: none; margin: 0; padding: 0; }
+.git-case-items li { border-top: 1px solid var(--line); padding-block: 8px; overflow-wrap: anywhere; }
+.git-case-select, .git-project-row { display: flex; align-items: center; gap: 8px; }
+.git-case-select input, .git-project-row button { flex: none; }
+.git-project-row { justify-content: space-between; }
+.git-project-row small { display: block; }
+.git-preview, .git-environment { display: grid; gap: 8px; }
+.git-preview .primary { justify-self: start; }
+.git-environment > div { border-bottom: 1px solid var(--line); padding-bottom: 6px; overflow-wrap: anywhere; }
+.git-environment dt { font-weight: 650; }
+.git-environment dd { margin: 3px 0 0; color: var(--text-2); }
+.plan-review { display: grid; gap: 12px; }
+.plan-review-case, .plan-review-summary { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-s); }
+.plan-review-case { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.plan-review-case label textarea { display: block; width: 100%; margin-top: 4px; }
+.plan-review-summary dt { font-weight: 650; }
+.plan-review-summary dd { margin: 3px 0 8px; overflow-wrap: anywhere; }
+.plan-review > button { justify-self: start; }
+.case-failure { display: grid; gap: 10px; }
+.case-failure > .err { overflow-wrap: anywhere; }
+.case-reproduction { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reproduction-comparison { min-width: 420px; }
+
 .job-action-body .task-form {
   padding-top: 0;
   border-top: 0;
@@ -253,14 +323,49 @@
 
 .job-overview .result-grid:not(.show-stages) .result-stage-column, .job-overview .result-mobile-summary { display: none; }
 .job-overview .result-grid:not(.show-stages) { min-width: 0; }
-@media (max-width: 560px) {
-  .job-overview .result-grid:not(.show-stages) .result-mobile-summary { display: block; }
-  .job-overview .result-grid:not(.show-stages) td:first-child, .job-overview .result-grid:not(.show-stages) th:first-child {
-    position: static;
-    min-width: 0;
-    width: 45%;
+@media (max-width: 600px) {
+  .case-list-frame, .result-frame:not(.result-frame-expanded) { box-shadow: none; }
+  .job-detail .case-list, .job-detail .case-list tbody,
+  .job-overview .result-grid:not(.show-stages), .job-overview .result-grid:not(.show-stages) tbody { display: block; width: 100%; }
+  .job-detail .case-list thead, .job-overview .result-grid:not(.show-stages) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
-  .job-overview .result-grid th, .job-overview .result-grid td { padding-inline: 8px; overflow-wrap: anywhere; }
+  .job-detail .case-list tbody tr, .job-overview .result-grid:not(.show-stages) tbody tr {
+    display: grid;
+    gap: 4px 8px;
+    padding: 11px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .job-detail .case-list tbody tr:last-child,
+  .job-overview .result-grid:not(.show-stages) tbody tr:last-child { border-bottom: 0; }
+  .job-detail .case-list tbody td, .job-overview .result-grid:not(.show-stages) tbody td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .case-list .table-narrow-label { display: inline; margin-inline-end: 6px; color: var(--muted); }
+  .case-list .case-list-intent { font-size: 12px; }
+  .job-detail .case-list tbody tr:has(.case-git-select) { grid-template-columns: 20px minmax(0, 1fr); }
+  .case-list tbody .case-git-select { grid-area: 1 / 1 / span 3; }
+  .case-list tbody tr:has(.case-git-select) td:not(.case-git-select) { grid-column: 2; }
+  .job-overview .result-grid:not(.show-stages) tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .job-overview .result-grid:not(.show-stages) .result-mobile-summary { display: block; }
+  .job-overview .result-grid:not(.show-stages) .result-status { text-align: end; }
+  .job-overview .result-grid:not(.show-stages) :is(.result-metrics, .result-empty td) { grid-column: 1 / -1; }
+  .job-overview .result-grid:not(.show-stages) .result-metrics > .precision-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    font-size: 12px;
+  }
+  .job-overview .result-grid:not(.show-stages) .overview-precision-row-details { flex-basis: 100%; }
   .job-overview .result-grid:not(.show-stages) .result-detail-column { display: none; }
 }
 
@@ -271,6 +376,22 @@
     gap: 5px;
   }
 
-  .job-detail .case-list th, .job-detail .case-list td { padding-inline: 8px; }
+  .job-detail .case-list th { padding-inline: 8px; }
   .job-action-dialog > header, .job-action-body { padding-inline: 12px; }
 }
+
+.job-overview .evidence-summary {
+  display:grid; gap:8px; padding:12px 16px; margin-bottom:12px;
+  background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-s);
+}
+.evidence-summary p { margin:0; line-height:1.55; max-height:7.75em; overflow:auto; overflow-wrap:anywhere; }
+.job-overview .continuous-compact { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; padding:10px 16px; }
+.continuous-compact > :is(p,details,h2,.section-actions) { margin:0; font-size:13px; }
+.continuous-compact details[open] { flex-basis:100%; }
+.job-overview .overview-precision { display:grid; grid-template-columns:1fr 2fr 1.65fr; align-items:center; padding:12px 16px; }
+.job-overview .overview-precision .section-actions { display:grid; gap:2px; font-size:12px; }
+.job-overview .overview-precision-limits { border:0; padding:0; }
+.job-overview .overview-precision dl { gap:6px; margin:0; }
+.job-overview .overview-precision dd { font-size:14px; }
+.job-overview .coverage-step { display:flex; flex-wrap:wrap; align-items:baseline; gap:3px; }
+.job-overview .coverage-step span { flex-basis:100%; }

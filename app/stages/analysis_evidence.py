@@ -19,6 +19,23 @@ LOG_SIGNAL = re.compile(
     r"function simulator|run atc successfully|version|\[input\]|^\s*[+-]?\d+\.\d+\s+\d+\.\d+",
     re.IGNORECASE,
 )
+FAILURE_FILES = {
+    "generate/ir.json": "DSL",
+    "generate/llm_error.txt": "生成错误",
+    "onnx_build/contract.json": "模型规格核对",
+    "npu/target.json": "实际 SoC 和工具版本",
+    "npu/oneclick.log": "ATC 与仿真日志",
+    "compare/report.json": "精度比对明细",
+}
+
+
+def failure_materials(directory: Path):
+    """Portable evidence excerpts from known artifact locations."""
+    for location, label in FAILURE_FILES.items():
+        is_log = location.endswith(".log")
+        raw = _read(directory, location, 256 * 1024, tail=is_log)
+        if raw:
+            yield location, label, _excerpt(raw, 16000).encode() if is_log else raw
 
 
 def _read(directory: Path, relative: str, limit: int, *, tail: bool = False):

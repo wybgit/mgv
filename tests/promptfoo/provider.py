@@ -12,6 +12,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 
 from app.harness.prompt import intent_messages
 from app.llm.client import LLMClient, LLMError
+from app.llm.prompts import analyst_prompt
 
 FIXTURES = json.loads((HERE / "fixtures.json").read_text(encoding="utf-8"))
 
@@ -19,6 +20,30 @@ FIXTURES = json.loads((HERE / "fixtures.json").read_text(encoding="utf-8"))
 def fixture(prompt, options, context):
     case_id = context["vars"]["case_id"]
     return {"output": json.dumps(FIXTURES[case_id], ensure_ascii=False)}
+
+
+def analysis_fixture(prompt, options, context):
+    variables = context["vars"]
+    audit = variables["audit"]
+    finding = {**variables["fixture"], "case_ids": audit["case_ids"],
+               "evidence_ids": [item["id"] for item in audit["evidence"]]}
+    verdict = {"category": variables["expected"].get("category", "mixed"),
+               "conclusion": finding["cause"], "advice": finding["next_check"], "findings": [finding]}
+    return {"output": json.dumps(verdict, ensure_ascii=False)}
+
+
+def analysis_live(prompt, options, context):
+    if os.environ.get("MGV_PROMPTFOO_LIVE") != "1":
+        return {"error": "Set MGV_PROMPTFOO_LIVE=1 to evaluate against the configured mgv LLM."}
+
+    async def complete():
+        messages = analyst_prompt(prompt, context["vars"]["reports"])
+        return await asyncio.wait_for(LLMClient().chat(messages, structured=True, temperature=0.1), timeout=120)
+
+    try:
+        return {"output": asyncio.run(complete())}
+    except (LLMError, asyncio.TimeoutError):
+        return {"error": "Configured mgv LLM did not complete the analysis."}
 
 
 async def _complete(description, revision, variables):

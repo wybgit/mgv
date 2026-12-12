@@ -1,5 +1,5 @@
 import { currentPath, matchRoute, route } from "../store/router.jsx";
-import { FlaskConical, Plus, Settings as Cog, Layers3, Moon, Sun } from "lucide-preact";
+import { ChartColumn, BookOpen, FlaskConical, Plus, Settings as Cog, Layers3, Moon, Sun } from "lucide-preact";
 import { useEffect, useState } from "preact/hooks";
 
 function NavItem({ icon, label, path }) {
@@ -52,8 +52,10 @@ export function Sidebar() {
       </a>
       <NavItem icon={<FlaskConical size={17} />} label="任务中心" path="/" />
       <NavItem icon={<Plus size={17} />} label="新建任务" path="/new" />
-      <NavItem icon={<Cog size={17} />} label="设置" path="/settings" />
+      <NavItem icon={<BookOpen size={17} />} label="测试知识库" path="/knowledge" />
+      <NavItem icon={<ChartColumn size={17} />} label="工程分析" path="/project/analysis" />
       <div class="grow"></div>
+      <NavItem icon={<Cog size={17} />} label="设置" path="/settings" />
       <ThemeToggle />
     </nav>
   );

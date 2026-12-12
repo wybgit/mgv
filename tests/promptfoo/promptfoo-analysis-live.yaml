@@ -1,0 +1,12 @@
+description: mgv 失败归因在线回归
+prompts:
+  - '{{description}}'
+providers:
+  - id: file://provider.py:analysis_live
+    label: current-analysis
+defaultTest:
+  assert:
+    - type: is-json
+    - type: python
+      value: file://assertions.py:check_analysis
+tests: file://analysis-cases.yaml

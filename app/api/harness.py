@@ -18,7 +18,8 @@ from ..harness.probe import (RECIPES, Recipe, Target, baseline_evidence, load_pr
 from ..harness.prompt import intent_messages, parse_intent
 from ..harness.spec import ConvCase, ConvSweep, enumerate_cases
 from ..llm.client import LLMError
-from ..scenarios import scenario_matches, select_scenarios
+from ..scenarios import list_scenarios, scenario_matches, select_scenarios
+from ..stages.knowledge import match_test_points
 from ..tools.mindcmd_adapter import validate_image
 
 
@@ -36,6 +37,7 @@ class PlanBody(BaseModel):
     paired: bool = False
     targets: list[Target] | None = Field(default=None, min_length=2)
     scenario_ids: list[str] = Field(default_factory=list, max_length=8)
+    use_knowledge_base: bool = False
     activation: Literal["Relu"] | None = None
     image: str | None = None
 
@@ -61,7 +63,7 @@ class ProbeMatrixBody(BaseModel):
 class HarnessOptions(JobOptions):
     do_atc: bool = False
     do_funcsim: bool = False
-    do_analyze: bool = False
+    do_analyze: bool = True
     retry_budget: int = 0
 
 
@@ -115,12 +117,13 @@ def create_harness_router(get_manager: Callable[[], JobManager]) -> APIRouter:
             description = saved["description"]
             scenarios = saved["scenarios"]
             excluded = saved["excluded_scenarios"]
+            knowledge_status = saved.get("knowledge_status")
             if len(messages) >= 17:
                 raise HTTPException(422, "澄清轮次已达到上限，请汇总后开始新的规划")
             messages.append({"role": "user", "content": body.description})
         else:
             try:
-                requested = select_scenarios(body.scenario_ids)
+                requested = list_scenarios() if body.use_knowledge_base else select_scenarios(body.scenario_ids)
                 profiles = config.load_settings()["npu"]["profiles"]
                 selected = targets or ([target] if target else [])
                 if len(set(selected)) != len(selected) or any(soc not in profiles for soc in selected):
@@ -144,15 +147,24 @@ def create_harness_router(get_manager: Callable[[], JobManager]) -> APIRouter:
                 for soc, label in backends.items()
             }
             scenarios = [item for item in requested if all(
-                scenario_matches(item, target=soc, operators=operators, toolkits=proof.get("atc_toolkits", []))
+                scenario_matches(item, target=soc, operators=operators, toolkits=proof.get("atc_toolkits", []), conv_harness=True)
                 for soc, proof in proofs.items())]
-            excluded = [item["name"] for item in requested if item not in scenarios]
             description = body.description
+            excluded = [] if body.use_knowledge_base else [item["name"] for item in requested if item not in scenarios]
+            knowledge_status = None
+            if body.use_knowledge_base:
+                context = "固定 Conv 规格，仅使用静态 NCHW、FP32 和本规划支持的卷积参数。"
+                try:
+                    scenarios = await match_test_points(manager, description, scenarios, context=context)
+                    knowledge_status = "matched" if scenarios else "no_match"
+                except Exception:
+                    scenarios = []
+                    knowledge_status = "failed"
             messages = intent_messages(description, activation=activation)
             if scenarios:
-                references = [{"name": item["name"], "version": item["version"], "prompts": item["prompts"],
+                references = [{"name": item["name"], "category": item.get("category"), "version": item["version"], "prompts": item["prompts"],
                                "expected": item.get("expected")} for item in scenarios]
-                messages[0]["content"] += ("\n以下为用户选中的参考场景。场景只能补充用户已允许的变化项，"
+                messages[0]["content"] += ("\n以下为本次规划采用的知识库测试点。场景只能补充用户已允许的变化项，"
                                            "不得改变固定参数或替用户确认不明确的分辨率。"
                                            "用户已明确给出 UHD、DCI 或完整高宽时，不因参考场景再次要求确认。\n"
                                            + json.dumps(references, ensure_ascii=False))
@@ -178,7 +190,7 @@ def create_harness_router(get_manager: Callable[[], JobManager]) -> APIRouter:
         messages.append({"role": "assistant", "content": json.dumps(response, ensure_ascii=False)})
         public = {**response, "description": description, "session_id": plan_id, "target": target,
                   "activation": activation, "image": image,
-                  "scenarios": scenarios, "excluded_scenarios": excluded}
+                  "scenarios": scenarios, "excluded_scenarios": excluded, "knowledge_status": knowledge_status}
         if targets:
             public.update(paired=len(targets) == 2, targets=targets, images=images)
         datum = config.DATA_DIR / "harness-plans" / (plan_id + ".json")
@@ -257,7 +269,7 @@ def create_harness_router(get_manager: Callable[[], JobManager]) -> APIRouter:
                         raise ValueError(f"{soc} 平台预检失败：{result['error']}")
                     if any(not scenario_matches(item, target=soc,
                                                 operators=("Conv", "Relu") if campaign.activation else ("Conv",),
-                                                toolkits=result.get("atc_toolkits", ()))
+                                                toolkits=result.get("atc_toolkits", ()), conv_harness=True)
                            for item in options["scenarios"]):
                         raise ValueError(f"{soc} 实际工具版本与已确认场景不匹配，请重新规划")
                     queued.append((soc, {**options, "soc": soc, "harness_pair": group, "harness_targets": targets,
@@ -284,7 +296,7 @@ def create_harness_router(get_manager: Callable[[], JobManager]) -> APIRouter:
                                backend_capabilities=probe_evidence(campaign.target, result["image_id"]))
                 if any(not scenario_matches(item, target=campaign.target,
                                             operators=("Conv", "Relu") if campaign.activation else ("Conv",),
-                                            toolkits=result.get("atc_toolkits", ()))
+                                            toolkits=result.get("atc_toolkits", ()), conv_harness=True)
                        for item in options.get("scenarios", [])):
                     raise ValueError("执行镜像或实际工具版本与已确认场景不匹配，请重新规划")
                 if options["precision"] is None:

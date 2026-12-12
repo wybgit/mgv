@@ -16,6 +16,7 @@ from app.core.events import EventStore
 from app.llm.client import LLMClient, LLMError
 from app.tools.mindcmd_adapter import MindcmdTool
 from tests.test_units import GOOD_IR
+from tests.network_scenarios import SCENARIOS, network_ir, network_prompt
 
 
 class FixtureLLM:
@@ -51,6 +52,143 @@ async def pipeline(tmp_path, monkeypatch):
 def options(docker=False, retry_budget=1):
     return {"do_convert": True, "do_golden": True, "do_atc": docker,
             "do_funcsim": docker, "do_analyze": False, "retry_budget": retry_budget}
+
+@pytest.mark.parametrize(("review", "invalid_output", "complexity", "force"), [
+    ("accept", False, "complex", False),
+    ("revise", False, "complex", False),
+    ("accept", True, "complex", False),
+    ("accept", False, "simple", True),
+    ("accept", False, "simple", False),
+])
+async def test_full_auto_agent_plan_publishes_evidence_and_respects_review(pipeline, review, invalid_output, complexity, force):
+    from app.core.workbench import workbench_snapshot
+    from app.harness.agents import discussion
+
+    manager, store = pipeline
+    contract = {
+        "opset": 13,
+        "inputs": [{"name": "X", "shape": [1, 3, 8, 8], "dtype": "FLOAT"}],
+        "outputs": [{"name": "Y", "shape": [1, 4, 8, 8], "dtype": "FLOAT"}],
+        "initializers": [{"name": "W", "shape": [4, 3, 3, 3], "dtype": "FLOAT"},
+                         {"name": "B", "shape": [4], "dtype": "FLOAT"}],
+        "nodes": [{"op": "Conv", "inputs": ["X", "W", "B"], "outputs": ["Y"], "attrs": {"pads": [1, 1, 1, 1]}}],
+    }
+    if invalid_output:
+        contract["outputs"][0]["values"] = 0.25
+    config.save_settings({"verify": {"force_discussion": force}})
+    discusses = force or complexity == "complex"
+
+    class AgentReplies:
+        def __init__(self):
+            replies = [
+                {"complexity": complexity, "summary": "模型规格复杂度已判断"},
+                {"summary": "Conv 基线", "cases": [{"name": "Conv", "intent": "验证 Conv", "contract": contract,
+                                                     "rebuild_prompt": "生成固定尺寸 Conv"}]},
+            ]
+            if discusses:
+                replies.extend([{"verdict": review, "summary": "审核结果"},
+                                {"action": "accept", "summary": "执行建议"}])
+            self.replies = iter([*replies, GOOD_IR])
+
+        async def chat(self, *args, **kwargs):
+            return json.dumps(next(self.replies))
+
+    manager.llm = AgentReplies()
+    job_id = await manager.submit("Conv", {**options(retry_budget=0), "mode": "full_auto",
+                                           "max_discussion_rounds": 1, "review_before_run": True})
+    config.save_settings({"verify": {"force_discussion": not force}})
+    await asyncio.wait_for(manager._tasks[job_id], 30)
+    job = manager.jobs[job_id]
+    transcript = discussion(manager.job_dir(job_id))
+    expected = ["intent", "discussion_started", "proposal", "review", "decision"] if discusses else [
+        "intent", "proposal", "decision"]
+    assert [item["phase"] for item in transcript] == expected
+    assert {item["round"] for item in transcript} == ({0, 1} if discusses else {0})
+    assert ("强制开启 A/B 讨论" in transcript[0]["text"]) is force
+    assert job.options["force_discussion"] is force
+    assert job.options["review_before_run"] is False
+    assert all(event.payload.get("status") != "review" for event in await store.replay(job_id=job_id))
+    if review == "revise" or invalid_output:
+        assert job.status == "failed"
+        assert not job.cases
+        assert "无可执行计划" in job.execution_error
+        if invalid_output:
+            assert "输出元素值属于推理检查" in job.execution_error
+    else:
+        assert job.status == "completed"
+        assert job.cases[0].status == "passed"
+        view = workbench_snapshot(manager, job, job.cases[0].case_id, 0)
+        paths = {item["path"] for item in view["files"]}
+        assert "agent/plan-v1.json" in paths
+        assert any(path.endswith("/model.onnx") for path in paths)
+        planned = json.loads((manager.job_dir(job_id) / "agent" / "plan-v1.json").read_text("utf-8"))
+        assert set(planned["cases"][0]["contract"]["outputs"][0]) == {"name", "shape", "dtype"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", list(SCENARIOS))
+async def test_cascaded_network_reference_pipeline(pipeline, topology):
+    import onnx
+
+    manager, _ = pipeline
+    ir = network_ir(topology)
+    manager.llm = FixtureLLM([ir])
+    job_id = await manager.submit(network_prompt(topology), options(retry_budget=0))
+    await asyncio.wait_for(manager._tasks[job_id], 45)
+    job = manager.jobs[job_id]
+    case, = job.cases
+    assert case.status == "passed", case.stages
+    assert all(case.stages[stage]["status"] == "passed" for stage in ("generate", "ir_check", "onnx_build", "golden"))
+    graph = onnx.load(manager.case_dir(job, case) / "onnx_build" / "model.onnx").graph
+    assert [node.op_type for node in graph.node] == [node["Op_Type"] for node in ir["Nodes"]]
+    assert [tensor.name for tensor in graph.input] == ir["Model_Inputs"]
+    stored_shapes = {
+        tensor.name: [dim.dim_value for dim in tensor.type.tensor_type.shape.dim]
+        for tensor in [*graph.value_info, *graph.output]
+    }
+    for node in ir["Nodes"]:
+        for output in node["Outputs"]:
+            assert stored_shapes[output["Name"]] == [int(dim) for dim in output["Shape"].split(",")]
+    assert case.stages["golden"]["summary"]["first_shape"] == [
+        int(dim) for dim in ir["Nodes"][-1]["Outputs"][0]["Shape"].split(",")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.environ.get("MGV_E2E_CASCADE_DOCKER") != "1", reason="opt-in dual-platform cascade matrix")
+@pytest.mark.parametrize("topology", list(SCENARIOS))
+@pytest.mark.parametrize("target", ["Hi3519DV500", "Hi3516CV610"])
+async def test_cascaded_network_real_docker(pipeline, tmp_path, topology, target):
+    from app.dsl.ir2onnx import convert
+    from app.dsl.schema import validate_ir
+    from app.harness.seeds import copy_reproduction
+    from app.tools.mindcmd_adapter import resolve_image
+
+    manager, _ = pipeline
+    model_dir = tmp_path / "source"
+    model_dir.mkdir()
+    convert(validate_ir(network_ir(topology)), model_dir, seed=29)
+    prepared = tmp_path / "prepared"
+    fingerprint = copy_reproduction(model_dir, prepared)
+    profile_image = config.load_settings()["npu"]["profiles"][target]["image"]
+    job_id = await manager.submit_prepared_model(
+        network_prompt(topology),
+        {**options(True, 0), "soc": target, "docker_image": profile_image,
+         "docker_image_id": await resolve_image(profile_image), "strict_soc": True,
+         "precision": {"default": {"cosine_min": 0.95}}},
+        {"kind": "cascade-regression", **fingerprint}, prepared,
+    )
+    await asyncio.wait_for(manager._tasks[job_id], 120)
+    job = manager.jobs[job_id]
+    case, = job.cases
+    assert case.stages["onnx_build"]["summary"]["model_sha256"] == fingerprint["model_sha256"]
+    assert case.stages["atc_compile"]["summary"]["observed_soc"] == target
+    assert case.stages["funcsim"]["status"] == "passed"
+    comparison = case.stages["compare"].get("summary") or {}
+    if (topology == "cnn" and target == "Hi3519DV500" and case.status == "failed"
+            and comparison.get("cosine") == 0.0 and comparison.get("outputs") == 1):
+        pytest.xfail("19DV500 的 CNN 分类链复现零余弦异常，见级联 E2E 验收记录")
+    assert case.status == "passed", case.stages
+    assert comparison["outputs"] == comparison["expected_outputs"] == 1
 
 
 @pytest.mark.asyncio
@@ -376,8 +514,8 @@ async def test_harness_api_runs_approved_conv_sweep(pipeline):
             evidence = json.loads((attempt / "harness-evidence.json").read_text())
             assert evidence["round"] == case.harness_round
             assert len(evidence["model_sha256"]) == len(evidence["inputs_sha256"]["X.bin"]) == 64
-            assert "onnx_build/model.onnx" in evidence["retention"]["removed"]
-            assert not (attempt / "onnx_build" / "model.onnx").exists()
+            assert evidence["retention"] == {"policy": "all", "planned_cleanup": []}
+            assert (attempt / "onnx_build" / "model.onnx").is_file()
 
 
 @pytest.mark.asyncio
@@ -514,3 +652,24 @@ async def test_real_platform_probe_requires_observed_target(pipeline):
             assert fixture["outputs"] == [{"name": "Y", "shape": shape, "dtype": "float32"}]
             assert result["precision"]["outputs"]["Y"]["shape_matches"] is True
     assert len(probe_evidence("Hi3519DV500", other["image_id"])) == len(RECIPES)
+
+
+@pytest.mark.asyncio
+async def test_next_batch_requires_fresh_review_and_distinct_contract(pipeline):
+    from app.harness.agents import discussion
+    from app.stages.plan import plan_supplement
+    from tests.support import RegressionLLM
+
+    manager, _ = pipeline
+    manager.llm = RegressionLLM()
+    job_id = await manager.submit("Conv", {**options(), "mode": "full_auto", "force_discussion": True,
+                                           "max_discussion_rounds": 1})
+    await asyncio.wait_for(manager._tasks[job_id], 30)
+    job = manager.jobs[job_id]
+    assert job.cases[0].status == "passed"
+    job.cases[0].harness_round = 1
+    job.options["continuous"] = True
+    with pytest.raises(ValueError, match="重复"):
+        await plan_supplement(manager, job, "补测", continuous=True)
+    records = discussion(manager.job_dir(job_id))
+    assert [(m["batch"], m["version"]) for m in records if m["phase"] == "review"] == [(1, 1), (2, 2)]

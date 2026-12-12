@@ -47,7 +47,7 @@ export function CaseSupplement({ jobId, scenarios, executing, onApplied }) {
       </div>
       {open && (
         <>
-          {scenarios.length > 0 && <p class="dim">沿用测试场景 · {scenarios.map((scenario) => scenario.name).join("、")}</p>}
+          {scenarios.length > 0 && <p class="dim">沿用测试知识库 · {scenarios.map((scenario) => scenario.name).join("、")}</p>}
           <form class="task-form" onSubmit={(e) => {
             e.preventDefault();
             request("preview", { prompt: prompt.trim() });

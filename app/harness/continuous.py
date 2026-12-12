@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 
 from ..config import write_json
 from ..core.runner import Case, JobCancelled
 from ..llm.client import LLMError
 from ..stages.plan import plan_supplement, run_plan
+from .case_coverage import case_coverage
+from .agents import PlanRejected
 from .campaign import _sha256
 
 EVIDENCE_NAME = "continuous-evidence.json"
@@ -22,44 +23,23 @@ def _record_attempt(manager, job, case):
         return
     evidence_path = directory / EVIDENCE_NAME
     if evidence_path.is_file():
-        evidence = json.loads(evidence_path.read_text("utf-8"))
-    else:
-        model = directory / "onnx_build" / "model.onnx"
-        target = directory / "npu" / "target.json"
-        evidence = {
-            "case_id": case.case_id, "round": case.harness_round, "attempt": case.attempt,
-            "status": case.status, "intent": case.intent, "prompt": case.rebuild_prompt,
-            "requested_soc": job.options["soc"], "image_id": job.options.get("docker_image_id"),
-            "target_evidence": json.loads(target.read_text("utf-8")) if target.is_file() else None,
-            "model_sha256": _sha256(model) if model.is_file() else None,
-            "stages": case.stages,
-            "suspected_tool_failure": any(info.get("triage") in SUSPECTED for info in case.stages.values()),
-            "retention": "output_json" if case.status == "passed" else "all",
-        }
-        write_json(evidence_path, evidence)
-    if case.status != "passed":
         return
-
-    errors = []
-    for path in directory.iterdir():
-        if path == evidence_path:
-            continue
-        items = list(path.iterdir()) if path.name == "generate" and path.is_dir() and not path.is_symlink() else [path]
-        for item in items:
-            if item == directory / "generate" / "ir.json":
-                continue
-            try:
-                if item.is_dir() and not item.is_symlink():
-                    shutil.rmtree(item)
-                else:
-                    item.unlink(missing_ok=True)
-            except OSError as exc:
-                errors.append(str(exc))
-    if errors or "cleanup_errors" in evidence:
-        evidence["cleanup_errors"] = errors
-        write_json(evidence_path, evidence)
-    if errors:
-        raise OSError("通过用例的部分产物未能清理")
+    model = directory / "onnx_build" / "model.onnx"
+    target = directory / "npu" / "target.json"
+    evidence = {
+        "case_id": case.case_id, "round": case.harness_round, "attempt": case.attempt,
+        "status": case.status, "intent": case.intent, "prompt": case.rebuild_prompt,
+        "requested_soc": job.options["soc"], "image_id": job.options.get("docker_image_id"),
+        "target_evidence": json.loads(target.read_text("utf-8")) if target.is_file() else None,
+        "model_sha256": _sha256(model) if model.is_file() else None,
+        "stages": case.stages,
+        "suspected_tool_failure": any(info.get("triage") in SUSPECTED for info in case.stages.values()),
+        "retention": "all",
+    }
+    precision_path = directory / "compare" / "report.json"
+    if precision_path.is_file():
+        evidence["precision"] = json.loads(precision_path.read_text("utf-8"))
+    write_json(evidence_path, evidence)
 
 
 async def _retain(manager, job, case):
@@ -67,7 +47,7 @@ async def _retain(manager, job, case):
         await asyncio.to_thread(_record_attempt, manager, job, case)
     except (OSError, ValueError) as exc:
         manager.store.emit(job.job_id, "stage.log", {
-            "line": f"整理用例产物失败，保留现场：{exc}", "level": "warn",
+            "line": f"执行记录写入失败：{exc}", "level": "warn",
         }, case_id=case.case_id, stage="generate")
 
 
@@ -102,7 +82,14 @@ async def run_continuous(manager, job):
             await manager._stage_analyze(job, cases=suspicious, round_number=number)
             if job.analysis_status == "passed":
                 publish(last_analysis_round=number)
-        publish(active_round=None, rounds_completed=number)
+        previous = progress.get("executed_coverage")
+        if previous is None:
+            previous = case_coverage(case for case in job.cases if case.harness_round != number)
+        coverage = case_coverage(job.cases)
+        publish(active_round=None, rounds_completed=number, executed_coverage=coverage,
+                latest_round={"new_models": max(0, coverage["unique_models"] - previous["unique_models"]),
+                              "failed": sum(case.status == "failed" for case in batch),
+                              "passed": sum(case.status == "passed" for case in batch)})
 
     number = max((case.harness_round or 0 for case in job.cases), default=0)
     if number > (progress.get("rounds_completed") or 0):
@@ -119,9 +106,9 @@ async def run_continuous(manager, job):
 
     async def plan_round():
         if number == 0:
-            initial = await run_plan(manager, job, max_total=8)
+            initial = await run_plan(manager, job, max_total=max(8, len(job.options.get("scenarios", [])) + 1))
             return [{"name": case.name, "intent": case.intent, "scenario": case.scenario, "task": case.task,
-                     "rebuild_prompt": case.rebuild_prompt} for case in initial]
+                     "rebuild_prompt": case.rebuild_prompt, "contract": case.contract} for case in initial]
         return await plan_supplement(manager, job, (
             f"持续泛化第 {number + 1} 轮。遵守原始要求和已选场景，优先补充未测组合。"
             "根据近期结果选择有区分度的新用例，保留固定约束，避免重复规格。"
@@ -136,7 +123,10 @@ async def run_continuous(manager, job):
             return None
 
     publish(active_round=None, stop_reason=None)
+    limit = job.options.get("batch_limit")
     while not job.token.cancelled:
+        if limit and number >= limit:
+            break
         if progress.get("stop_after_round"):
             break
         if job.status == "paused":
@@ -152,7 +142,10 @@ async def run_continuous(manager, job):
             manager.store.emit(job.job_id, "stage.failed", {
                 "stage": "plan", "error": str(exc)[:500],
             }, stage="plan")
-            publish(waiting_reason="规划暂未完成，稍后重试")
+            if limit or isinstance(exc, PlanRejected):
+                publish(active_round=None, stop_reason="planning_failed", waiting_reason=str(exc)[:300])
+                raise
+            publish(waiting_reason=f"规划暂未完成，稍后重试 · {str(exc)[:180]}")
             await between_rounds(asyncio.sleep(10))
             continue
 
@@ -162,6 +155,9 @@ async def run_continuous(manager, job):
             break
         manager.store.emit(job.job_id, "stage.completed", {"stage": "plan", "summary": {"cases": len(candidates)}})
         if not candidates:
+            if limit:
+                publish(active_round=None, stop_reason="no_new_cases", waiting_reason=None)
+                return
             publish(waiting_reason="本轮没有新的组合，稍后继续规划")
             await between_rounds(asyncio.sleep(10))
             continue
@@ -173,7 +169,7 @@ async def run_continuous(manager, job):
             case = Case(case_id=f"{job.job_id}-c{seq}", job_id=job.job_id, seq=seq,
                         name=manager._unique_name(base, used), intent=item["intent"],
                         task=item["task"] or item["name"], scenario=scenario,
-                        rebuild_prompt=item["rebuild_prompt"], harness_round=number)
+                        rebuild_prompt=item["rebuild_prompt"], harness_round=number, contract=item.get("contract"))
             seq += 1
             batch.append(case)
             job.cases.append(case)
@@ -183,4 +179,4 @@ async def run_continuous(manager, job):
 
     progress.pop("stop_after_round", None)
     publish(active_round=None, waiting_reason=None,
-            stop_reason="cancelled" if job.token.cancelled else "stop_after_round")
+            stop_reason="cancelled" if job.token.cancelled else "max_rounds" if limit and number >= limit else "stop_after_round")

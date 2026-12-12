@@ -43,7 +43,7 @@ def main():
     run.add_argument("--target", choices=["Hi3519DV500", "Hi3516CV610"],
                      help="指定目标后运行真实 ATC 和仿真，否则只运行 ONNX/GT 校验")
     run.add_argument("--image", help="覆盖当前设置中的 Docker 镜像引用")
-    run.add_argument("--retain", choices=["all", "failures"], default="all")
+    run.add_argument("--retain", choices=["all", "failures"], help=argparse.SUPPRESS)
     for action in ("status", "resume"):
         sub.add_parser(action).add_argument("job_id")
 
@@ -63,7 +63,6 @@ def main():
                 "campaign": {
                     "sweep": sweep, "target": args.target, "max_rounds": None if args.continuous else args.rounds,
                     "max_cases": args.max_cases, "cases_per_round": args.cases_per_round,
-                    "retention": args.retain,
                 },
                 "options": {
                     "do_atc": bool(args.target), "do_funcsim": bool(args.target),

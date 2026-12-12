@@ -25,3 +25,10 @@
 先按断言诊断归类。重点检查静默默认值、范围端点、高宽顺序和不支持的意图。修改 `app/harness/prompt.py` 的当前版本后，以相同模型、测试集和生成参数复跑。确认修改后的通过率及关键回归，再决定采用。新增问题时向 `cases.json` 增加不依赖表达措辞的断言，并在 `fixtures.json` 中补一个符合规格的离线响应。
 
 参考 [Promptfoo Python Provider](https://www.promptfoo.dev/docs/providers/python/) · [Python 断言](https://www.promptfoo.dev/docs/configuration/expected-outputs/python/)
+
+## 失败归因回归
+
+离线评估检查固定响应与共享的归因校验，在线评估调用当前归因提示词。覆盖同因失败归组、旧 Golden 权重覆盖和日志不足三种情形。已确认分组必须引用每个用例的证据。
+
+    npx --yes promptfoo@0.126.0 eval -c tests/promptfoo/promptfoo-analysis.yaml --no-cache --no-write --no-table
+    MGV_PROMPTFOO_LIVE=1 npx --yes promptfoo@0.126.0 eval -c tests/promptfoo/promptfoo-analysis-live.yaml --no-cache --no-write --no-table

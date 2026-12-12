@@ -1,10 +1,11 @@
 """图可视化端点：IR DSL → dot → SVG（graphviz 系统二进制，零 python 依赖）。
 
-GET /api/jobs/{job_id}/cases/{case_id}/graph?attempt=N&format=svg|dot
+GET /api/jobs/{job_id}/cases/{case_id}/graph?attempt=N&format=svg|dot&model=ir|onnx
 """
 from __future__ import annotations
 
 import json
+import asyncio
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response, PlainTextResponse
 
 from ..config import JOBS_DIR
+from ..dsl.onnx_graph import ONNX_GRAPH_MAX_NODES, ONNX_GRAPH_SNAPSHOT, onnx_graph_ir
 
 router = APIRouter()
 
@@ -25,7 +27,7 @@ PALETTE = {
     "Unsqueeze": "#57677c", "Cast": "#57677c", "Gemm": "#9a6200",
 }
 
-_MAX_NODES = 200
+_MAX_NODES = ONNX_GRAPH_MAX_NODES
 
 
 def _safe_case_dir(job_id: str, case_id: str, attempt: int | None) -> Path:
@@ -82,7 +84,7 @@ def _quote(value) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def ir_to_dot(ir: dict, *, compact: bool = False) -> str:
+def ir_to_dot(ir: dict, *, compact: bool = False, node_shapes: bool = False) -> str:
     """IR DSL → graphviz dot（张量为边、算子为节点的数据流图）。"""
     lines = [
         "digraph IR {",
@@ -110,19 +112,25 @@ def ir_to_dot(ir: dict, *, compact: bool = False) -> str:
         )
         attrs = [f"{key}={value}" for key, value in pairs if value is not None]
         label = f"{op}\n{name}"
+        if node_shapes:
+            for key, title in (("Inputs", "in"), ("Outputs", "out")):
+                tensors = node.get(key, [])
+                if tensors:
+                    label += "\n" + "\n".join(
+                        f"{title}: {_tname(t)[:40]} [{_tshape(t) or '?'}]" for t in tensors)
         if attrs and not compact:
             label += "\n" + "\n".join(attrs)
         lines.append(f'  {_quote(name)} [color="{color}" label={_quote(label)}];')
     parameters = set()
     for src, dst, shape in _tensor_flow_edges(ir):
         if src.startswith("P::"):
-            if compact:
+            if compact or node_shapes:
                 continue
             if src not in parameters:
                 parameters.add(src)
                 lines.append(f'  {_quote(src)} [style="dashed,filled" fillcolor="#edf0f5" '
                              f'label={_quote(src[3:])}];')
-        label = "" if compact or not shape else f" [label={_quote(shape)}]"
+        label = "" if compact or node_shapes or not shape else f" [label={_quote(shape)}]"
         lines.append(f'  {_quote(src)} -> {_quote(dst)}{label};')
     lines.append("}")
     return "\n".join(lines)
@@ -144,18 +152,25 @@ def create_graph_router() -> APIRouter:
     async def case_graph(job_id: str, case_id: str,
                          attempt: int | None = Query(None),
                          format: str = Query("svg"),
-                         compact: bool = Query(False)):
+                         compact: bool = Query(False),
+                         model: str = Query("ir", pattern="^(ir|onnx)$")):
         d = _safe_case_dir(job_id, case_id, attempt)
-        ir_p = d / "generate" / "ir.json"
+        ir_p = d / ("onnx_build/model.onnx" if model == "onnx" else "generate/ir.json")
+        if model == "onnx" and not ir_p.is_file():
+            ir_p = d / ONNX_GRAPH_SNAPSHOT
         if not ir_p.exists():
-            raise HTTPException(404, "ir.json 不存在（generate 未跑）")
-        ir = json.loads(ir_p.read_text("utf-8"))
-        if len(ir.get("Nodes", [])) > _MAX_NODES:
-            raise HTTPException(413, f"节点数 {len(ir['Nodes'])} 超过 {_MAX_NODES}，不渲染")
-        dot_src = ir_to_dot(ir, compact=compact)
+            raise HTTPException(404, "图产物不存在或已清理")
+        try:
+            ir = (await asyncio.to_thread(onnx_graph_ir, ir_p) if ir_p.suffix == ".onnx"
+                  else json.loads(ir_p.read_text("utf-8")))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "图产物已清理，请刷新后查看") from exc
+        if ir is None or len(ir.get("Nodes", [])) > _MAX_NODES:
+            raise HTTPException(413, f"节点数超过 {_MAX_NODES}，不渲染")
+        dot_src = ir_to_dot(ir, compact=compact, node_shapes=model == "onnx" and not compact)
         if format == "dot":
             return PlainTextResponse(dot_src, media_type="text/plain; charset=utf-8")
-        svg = dot_to_svg(dot_src)
+        svg = await asyncio.to_thread(dot_to_svg, dot_src)
         return Response(svg, media_type="image/svg+xml",
                         headers={"Cache-Control": "no-store"})
 

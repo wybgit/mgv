@@ -20,7 +20,7 @@ export function JobOverview({ id }) {
   const campaign = j.options?.harness;
   const hasRounds = campaign || j.options?.continuous;
   const jobNames = { running: "执行中", paused: "已暂停", completed: "执行结束",
-    failed: "任务失败", cancelled: "任务已取消", interrupted: "执行中断" };
+    failed: "任务失败", cancelled: "任务已取消", interrupted: "执行中断", ready: "待执行", review: "待确认计划" };
   const caseStatuses = ["passed", "failed", "running", "pending", "cancelled", "interrupted"];
 
   const [requesting, setRequesting] = useState(false);
@@ -33,6 +33,8 @@ export function JobOverview({ id }) {
   const scenarioFilter = filters.get("scenario");
   const statusFilter = filters.get("status");
   const stageFilter = filters.get("stage");
+  const coverageStage = filters.get("coverage");
+  const groupedIds = new Set(filters.getAll("case"));
   const overviewPath = "/jobs/" + id + "/overview";
   const updateFilters = (next) => {
     const query = next.toString();
@@ -43,13 +45,29 @@ export function JobOverview({ id }) {
     else filters.delete(key);
     updateFilters(filters);
   };
-  const showFailedCases = () => {
-    setFilter("status", statusFilter === "failed" ? "" : "failed");
+  const focusResults = () => {
     const heading = document.getElementById("overview-results");
     heading?.focus({ preventScroll: true });
     heading?.scrollIntoView({ block: "start" });
   };
+  const showFailedCases = () => {
+    updateFilters(new URLSearchParams(statusFilter === "failed" ? "" : "status=failed"));
+    focusResults();
+  };
+  const showCoverage = (stage) => {
+    updateFilters(new URLSearchParams(coverageStage === stage ? "" : { coverage: stage }));
+    focusResults();
+  };
+  const showFinding = (finding) => {
+    updateFilters(new URLSearchParams(finding.case_ids.map((caseId) => ["case", caseId])));
+    setFiltersOpen(false);
+    focusResults();
+  };
   const resultCasePath = (c, evidenceStage) => {
+    if (evidenceStage && j.options?.mode === "full_auto") {
+      const evidence = new URLSearchParams({ view: "flow", case: c.caseId, attempt: c.attempt, stage: evidenceStage });
+      return "/jobs/" + id + "/run?" + evidence;
+    }
     const params = new URLSearchParams();
     if (evidenceStage) {
       params.set("attempt", c.attempt);
@@ -61,13 +79,20 @@ export function JobOverview({ id }) {
   };
   const scenarios = [...new Set(rows.map((c) => c.scenario || ""))];
   const visible = rows.filter((c) =>
-    (!scenarioFilter || scenarioFilter === "scene:" + (c.scenario || ""))
+    (!groupedIds.size || groupedIds.has(c.caseId))
+    && (!scenarioFilter || scenarioFilter === "scene:" + (c.scenario || ""))
     && (!statusFilter || statusFilter === c.status)
     && (!stageFilter || c.stages?.[stageFilter]?.status === "failed")
+    && (!coverageStage || coverageStage === "plan" || c.stages?.[coverageStage]?.status === "passed")
     && (!term || [c.name, c.intent].some((value) => value?.toLowerCase().includes(term))));
   const unfinished = rows.filter((c) => c.status === "running" || c.status === "pending").length;
   const stopped = rows.filter((c) => c.status === "cancelled" || c.status === "interrupted").length;
   const completedWithFailures = j.status === "completed" && st.failed > 0;
+  const firstFailed = rows.find((c) => c.status === "failed");
+  const firstFailedStage = firstFailed && STAGE_LIST.find((stage) => firstFailed.stages?.[stage]?.status === "failed");
+  const firstPrecisionFailure = firstFailed?.stages?.compare?.summary;
+  const lastMeasuredStage = [...STAGE_LIST].reverse().find((stage) =>
+    rows.some((row) => row.stages?.[stage]?.status === "passed"));
   const analysisRunning = requesting || j.analyzeStatus === "running";
   const canAnalyze = !["running", "paused"].includes(j.status)
     && rows.some((c) => !["running", "pending"].includes(c.status) && Object.keys(c.stages || {}).length > 0);
@@ -124,85 +149,57 @@ export function JobOverview({ id }) {
           <span class="overview-metric-fail">{st.failed} 失败</span>
           {unfinished > 0 && <span>{unfinished} 待完成</span>}
           {stopped > 0 && <span>{stopped} 取消或中断</span>}
+          {lastMeasuredStage && <span class="dim">{rows.filter(c => c.stages?.[lastMeasuredStage]?.status === "passed").length} 条已验证至 {STAGE_LABEL[lastMeasuredStage]}</span>}
         </div>
+        {st.failed > 0 && <div class="head-actions overview-failure-actions">
+          <button type="button" class="btn tiny overview-fail-filter" aria-pressed={statusFilter === "failed"}
+            onClick={showFailedCases}><AlertCircle size={14} aria-hidden="true" />仅看失败用例</button>
+          {firstFailedStage && <ResultLink path={resultCasePath(firstFailed, firstFailedStage)}>
+            首个失败用例 · {STAGE_LABEL[firstFailedStage]}
+          </ResultLink>}
+          {Number.isFinite(firstPrecisionFailure?.cosine) && Number.isFinite(firstPrecisionFailure?.threshold)
+            && firstPrecisionFailure.cosine < firstPrecisionFailure.threshold && <small class="dim">
+              余弦低于门限 {precisionNumber(firstPrecisionFailure.threshold - firstPrecisionFailure.cosine)}
+            </small>}
+          {Number.isFinite(firstPrecisionFailure?.max_abs) && <small class="dim">
+            首例最大绝对误差 {precisionNumber(firstPrecisionFailure.max_abs)}
+          </small>}
+        </div>}
       </header>
 
       <JobPageNotice view={view} />
       <JobExecutionFailure state={j}>
         <div><button type="button" class="btn" onClick={() => route("/jobs/" + id)}>查看任务与拆解日志</button></div>
       </JobExecutionFailure>
+      {j.status === "review" && <div class="card msg"><ResultLink path={"/jobs/" + id}>前往审查测试计划</ResultLink></div>}
 
-      {j.options?.continuous && ["running", "paused", "interrupted"].includes(j.status)
-        && <ContinuousProgress id={id} state={j} reload={view.retry} />}
-      <div class="overview-priority">
-        <section class="card task-panel verdict overview-verdict" aria-labelledby="overview-verdict">
-          <div class="section-actions">
-            <h2 id="overview-verdict">AI 归因</h2>
-            <button type="button" class="btn" disabled={!canAnalyze || analysisRunning} onClick={runAnalysis}>
-              {analysisRunning ? "正在归因…" : j.verdict?.conclusion ? "重新分析" : "运行 AI 归因"}
-            </button>
-          </div>
-          {(analysisError || j.analysisError) && <div class="err" role="alert">{analysisError || j.analysisError}</div>}
-          {!j.verdict?.conclusion && !(analysisError || j.analysisError) && <p class="dim" role="status">
-            {analysisRunning ? "正在汇总执行证据…" : canAnalyze
-              ? j.options?.do_analyze === false ? "自动归因已关闭，可手动运行。" : "尚未生成归因报告。"
-              : ["running", "paused"].includes(j.status) ? "等待任务执行结束。" : "暂无可供归因的执行结果。"}
-          </p>}
-          {j.verdict?.conclusion && (
-            <div>
-              {j.analyzeStatus !== "passed" && <small class="dim">上一次成功的分析</small>}
-              <p class="overview-verdict-conclusion">{j.verdict.conclusion}</p>
-              <div class="overview-verdict-actions">
-                {j.verdict.scope && <small class="dim">已分析 {j.verdict.scope.reviewed} / {j.verdict.scope.total} 个用例</small>}
-                {j.verdict.evidence_count > 0 && <a class="btn tiny"
-                  href={"/api/jobs/" + id + "/files?mode=download&path=" + encodeURIComponent(j.verdict.evidence_path)}>
-                  下载归因证据（{j.verdict.evidence_count} 项）
-                </a>}
-              </div>
-              {(j.verdict.diagnostics?.length > 0 || j.verdict.findings?.length > 0 || j.verdict.advice) &&
-              <details class="overview-verdict-details">
-                <summary>查看归因明细与复查动作</summary>
-                {j.verdict.diagnostics?.length > 0 && <div>
-                  <strong>本地核验</strong>
-                  <ul>{j.verdict.diagnostics.map(({ case_id, code, message }) =>
-                    <li key={case_id + code + message}>{message}</li>)}</ul>
-                </div>}
-                {j.verdict.scope && <small class="dim">
-                  已分析的失败用例 {j.verdict.scope.reviewed_failed} / {j.verdict.scope.statuses.failed || 0} 个
-                </small>}
-                {j.verdict.findings?.length > 0 && <ul>
-                  {j.verdict.findings.map((finding, index) => <li key={index}>
-                    <strong>{STAGE_LABEL[finding.stage] || "阶段待定位"} · {
-                      {confirmed: "已确认", suspected: "疑似", insufficient: "证据不足"}[finding.confidence]
-                    }</strong>
-                    <p>{finding.cause}</p>
-                    <small class="dim">{finding.case_ids.join("、")}
-                      {finding.evidence_ids.length > 0 && " · 证据 " + finding.evidence_ids.join("、")}</small>
-                    <p>复查动作　{finding.next_check}</p>
-                  </li>)}
-                </ul>}
-                {j.verdict.advice && <p class="dim">{j.verdict.advice}</p>}
-              </details>}
-            </div>
-          )}
-        </section>
-        <PrecisionOverview rows={rows} enabled={stageEnabled("compare", j.options)} />
-      </div>
+      {j.options?.continuous && j.status !== "review" && <ContinuousProgress id={id} state={j} rows={rows} reload={view.retry} />}
+      {j.options?.model_source?.kind === "reproduction" && j.options.model_source.source_soc &&
+        j.options.model_source.source_soc !== j.options.soc &&
+        <ReproductionComparison id={id} state={j} testCase={rows[0]} />}
+      <div class="results-split">
+      <div class="results-primary">
+      <CoverageSummary rows={rows} options={j.options} selected={coverageStage} onSelect={showCoverage} />
       <div class="overview-workspace">
         <Card as="section" aria-labelledby="overview-results" className="card overview-results">
           <div class="section-actions overview-result-heading">
             <h2 id="overview-results" tabIndex={-1}>用例结果</h2>
             <div class="head-actions">
               <span class="dim" role="status">{visible.length} / {rows.length} 个用例</span>
-              {st.failed > 0 && <button type="button" class="btn tiny overview-fail-filter"
-                aria-pressed={statusFilter === "failed"}
-                onClick={showFailedCases}><AlertCircle size={14} aria-hidden="true" />仅看失败用例</button>}
               <button type="button" class="btn tiny" aria-expanded={filtersOpen}
                 onClick={() => setFiltersOpen(!filtersOpen)}>筛选与列</button>
             </div>
           </div>
           <label class="overview-search"><span class="sr-only">搜索用例</span><Input type="search" value={search}
             placeholder="搜索用例名称或验证意图" onInput={(e) => setFilter("q", e.target.value)} /></label>
+          {coverageStage && <div class="overview-group-filter">
+            <span>{coverageStage === "plan" ? "全部已规划用例" : (STAGE_LABEL[coverageStage] || coverageStage) + "通过的用例"}</span>
+            <button type="button" class="btn tiny" onClick={() => setFilter("coverage", "")}>取消阶段筛选</button>
+          </div>}
+          {groupedIds.size > 0 && <div class="overview-group-filter">
+            <span>归因分组 · {groupedIds.size} 个用例</span>
+            <button type="button" class="btn tiny" onClick={() => setFilter("case", "")}>取消分组筛选</button>
+          </div>}
           {filtersOpen && <div class="overview-filters" aria-label="筛选结果">
             <label>场景<select aria-label="场景" value={scenarioFilter || ""} onChange={(e) => setFilter("scenario", e.target.value)}>
               <option value="">全部场景</option>
@@ -225,13 +222,15 @@ export function JobOverview({ id }) {
               </button>}
             </div>
           </div>}
-          <div class="table-scroll">
-            <table class={"jobs-table result-grid" + (showStages ? " show-stages" : "")}>
+          <div class={"table-scroll result-frame" + (showStages ? " result-frame-expanded" : "")}
+            role={showStages ? "region" : undefined} aria-label={showStages ? "流水线各阶段结果" : undefined}
+            tabIndex={showStages ? 0 : undefined}>
+            <table class={"jobs-table result-grid" + (showStages ? " show-stages" : "")} role="table" aria-label="用例结果列表">
               <thead>
                 <tr>
-                  <th scope="col">用例</th><th scope="col">状态</th>
+                  <th scope="col">用例</th><th scope="col" class="result-status">状态</th>
                   {STAGE_LIST.map((s) => <th class="result-stage-column" scope="col" key={s}>{STAGE_LABEL[s]}</th>)}
-                  <th scope="col">实测精度</th>{hasRounds && <th class="result-detail-column" scope="col">泛化轮次</th>}
+                  <th scope="col" class="result-metrics">实测精度</th>{hasRounds && <th class="result-detail-column" scope="col">泛化轮次</th>}
                 </tr>
               </thead>
               <tbody>
@@ -241,14 +240,20 @@ export function JobOverview({ id }) {
                   const path = resultCasePath(c);
                   return (
                     <tr key={c.caseId} class="rowlink" onClick={() => route(path)}>
-                      <td>
+                      <td class="result-name">
                         <ResultLink path={path}>{c.name}</ResultLink>
                         <div class="result-mobile-summary dim">
                           {hasRounds && c.harnessRound != null && <div>第 {c.harnessRound} 轮</div>}
                         </div>
                       </td>
-                      <td>
+                      <td class="result-status">
                         <span class={"tag " + (c.status === "passed" ? "ok" : c.status === "failed" ? "fail" : c.status === "running" ? "running" : "")}>{RUN_STATUS_LABEL[c.status] || c.status}</span>
+                        {c.status === "passed" &&
+                          <div class="dim result-scope">{c.stages.compare?.status === "passed"
+                            ? "已完成精度比对" : c.stages.funcsim?.status === "passed"
+                              ? "已完成仿真 · 未比对" : c.stages.atc_compile?.status === "passed"
+                                ? "已转换 · 仿真未执行" : c.stages.golden?.status === "passed"
+                                  ? "Golden 已通过 · 转换未执行" : "ONNX 已生成 · Golden 未执行"}</div>}
                         {failedStage && <div class="overview-case-evidence">
                           <ResultLink path={resultCasePath(c, failedStage)}>查看{STAGE_LABEL[failedStage]}证据</ResultLink>
                         </div>}
@@ -265,14 +270,14 @@ export function JobOverview({ id }) {
                           </td>
                         );
                       })}
-                      <td><PrecisionSummary compact summary={cmp} state={caseStageStatus(c.stages, STAGE_LIST,
+                      <td class="result-metrics"><PrecisionSummary compact summary={cmp} state={caseStageStatus(c.stages, STAGE_LIST,
                         STAGE_LIST.indexOf("compare"), j.options)} /></td>
                       {hasRounds && <td class="result-detail-column mono dim">{c.harnessRound ?? "—"}</td>}
                     </tr>
                   );
                 })}
                 {visible.length === 0 && (
-                  <tr><td colSpan={(showStages ? STAGE_LIST.length : 0) + (hasRounds ? 4 : 3)} class="dim">
+                  <tr class="result-empty"><td colSpan={(showStages ? STAGE_LIST.length : 0) + (hasRounds ? 4 : 3)} class="dim">
                     {rows.length ? "没有符合筛选条件的用例" : j.status === "running" ? "拆解中…" : "暂无用例"}</td></tr>
                 )}
               </tbody>
@@ -290,8 +295,71 @@ export function JobOverview({ id }) {
         </details>
       </div>
 
-      {j.options?.continuous && !["running", "paused", "interrupted"].includes(j.status)
-        && <ContinuousProgress id={id} state={j} reload={view.retry} />}
+      </div>
+      <aside class="results-inspector" aria-label="结果分析">
+      <EvidenceSummary rows={rows} state={j} onGroup={showFinding} />
+      <PrecisionOverview rows={rows} enabled={stageEnabled("compare", j.options)} />
+        <section class="card task-panel verdict overview-verdict" aria-labelledby="overview-verdict">
+          <div class="section-actions">
+            <h2 id="overview-verdict">AI 归因</h2>
+            <button type="button" class="btn" disabled={!canAnalyze || analysisRunning} onClick={runAnalysis}>
+              {analysisRunning ? "正在归因…" : j.verdict?.conclusion ? "重新分析" : "运行 AI 归因"}
+            </button>
+          </div>
+          {(analysisError || j.analysisError) && <div class="err" role="alert">{analysisError || j.analysisError}</div>}
+          {!j.verdict?.conclusion && !(analysisError || j.analysisError) && <p class="dim" role="status">
+            {analysisRunning ? "正在汇总执行证据…" : canAnalyze
+              ? j.options?.do_analyze === false ? "自动归因已关闭，可手动运行。" : "尚未生成归因报告。"
+              : ["running", "paused"].includes(j.status) ? "等待任务执行结束。" : "暂无可供归因的执行结果。"}
+          </p>}
+          {j.verdict?.conclusion && (
+            <div>
+              {j.analyzeStatus !== "passed" && <small class="dim">上一次成功的分析</small>}
+              {conclusionPreview(j.verdict.conclusion) !== j.verdict.conclusion &&
+                <p class="overview-verdict-conclusion">{j.verdict.conclusion}</p>}
+              <a href="#verification-summary">返回验证结论</a>
+              <div class="overview-verdict-actions">
+                {j.verdict.scope && <small class="dim">已分析 {j.verdict.scope.reviewed} / {j.verdict.scope.total} 个用例</small>}
+                {j.verdict.evidence_count > 0 && <a class="btn tiny"
+                  href={"/api/jobs/" + id + "/files?mode=download&path=" + encodeURIComponent(j.verdict.evidence_path)}>
+                  下载归因证据（{j.verdict.evidence_count} 项）
+                </a>}
+              </div>
+              {(j.verdict.diagnostics?.length > 0 || j.verdict.findings?.length > 0 || j.verdict.advice) &&
+              <details class="overview-verdict-details">
+                <summary>查看归因明细与复查动作</summary>
+                {j.verdict.diagnostics?.length > 0 && <div>
+                  <strong>本地核验</strong>
+                  <ul>{j.verdict.diagnostics.map(({ case_id, code, message }) =>
+                    <li key={case_id + code + message}>{message}</li>)}</ul>
+                </div>}
+                {j.verdict.scope && <small class="dim">
+                  已分析的失败用例 {j.verdict.scope.reviewed_failed} / {j.verdict.scope.statuses.failed || 0} 个
+                </small>}
+                {j.verdict.findings?.length > 0 && <ul>
+                  {j.verdict.findings.map((finding, index) => <li key={index}>
+                    <div class="section-actions">
+                      <strong>{STAGE_LABEL[finding.stage] || "阶段待定位"} · {
+                        {confirmed: "已确认", suspected: "疑似", insufficient: "证据不足"}[finding.confidence]
+                      }</strong>
+                      <button type="button" class="btn tiny" onClick={() => showFinding(finding)}>
+                        查看本组 {finding.case_ids.length} 个用例
+                      </button>
+                    </div>
+                    <p>{finding.cause}</p>
+                    <small class="dim">{finding.case_ids.join("、")}
+                      {finding.evidence_ids.length > 0 && " · 证据 " + finding.evidence_ids.join("、")}</small>
+                    <p>复查动作　{finding.next_check}</p>
+                  </li>)}
+                </ul>}
+                {j.verdict.advice && <p class="dim">{j.verdict.advice}</p>}
+              </details>}
+            </div>
+          )}
+        </section>
+
+      </aside>
+      </div>
       {campaign && <HarnessProgress id={id} state={j} />}
       {j.options?.harness_pair && <PlatformComparison id={id} />}
     </section>
@@ -299,20 +367,57 @@ export function JobOverview({ id }) {
 }
 
 const STOP_REASONS = {
-  max_cases: "达到用例上限", max_rounds: "达到轮数上限", space_exhausted: "已遍历全部合法组合", cancelled: "用户停止", stop_after_round: "本轮结束后停止",
+  no_new_cases: "没有新增规格", planning_failed: "规划未通过", max_cases: "达到用例上限", max_rounds: "达到轮数上限", space_exhausted: "已遍历全部合法组合", cancelled: "用户停止", stop_after_round: "已按要求停止",
   round_timeout: "本轮超时，可从已保存的轮次继续", disk_budget: "达到任务产物预算",
 };
 
-function ContinuousProgress({ id, state, reload }) {
+function ReproductionComparison({ id, state, testCase }) {
+  const [comparison, setComparison] = useState(null);
+  const [error, setError] = useState(false);
+  const onnxStatus = testCase?.stages?.onnx_build?.status;
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/jobs/${id}/reproduction-source`, { signal: controller.signal }).then((response) => {
+      if (!response.ok) throw new Error();
+      return response.json();
+    }).then((value) => { if (!controller.signal.aborted) setComparison(value); })
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [id, onnxStatus]);
+  const display = (stages, stage) => {
+    const info = stages?.[stage];
+    if (stage === "compare" && Number.isFinite(info?.summary?.max_abs))
+      return `${RUN_STATUS_LABEL[info.status]} · 最大绝对误差 ${precisionNumber(info.summary.max_abs)}`;
+    return RUN_STATUS_LABEL[info?.status] || "未执行";
+  };
+  return <section class="card task-panel">
+    <h2>跨平台原样复验</h2>
+    {!comparison && <p class="dim">{error ? "原任务记录不可用。" : "加载原执行记录…"}</p>}
+    {comparison && <>
+      {comparison.same_input_verified && <p class="dim">已核对 ONNX 与输入指纹。</p>}
+      <a class="case-name" href={`/jobs/${comparison.job_id}/cases/${comparison.case_id}?attempt=${comparison.attempt}`}>查看原执行用例</a>
+      <div class="table-scroll"><table class="jobs-table reproduction-comparison">
+        <thead><tr><th scope="col">阶段</th><th scope="col">{comparison.soc || "原平台"}</th><th scope="col">{state.options.soc}</th></tr></thead>
+        <tbody>{["atc_compile", "funcsim", "compare"].map((stage) => <tr key={stage}>
+          <th scope="row">{STAGE_LABEL[stage]}</th>
+          <td>{display(comparison.stages, stage)}</td><td>{display(testCase?.stages, stage)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </>}
+  </section>;
+}
+
+function ContinuousProgress({ id, state, rows, reload }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const progress = state.harnessProgress;
   const resume = state.status === "interrupted";
-  const action = async () => {
+  const action = async (now = false) => {
     setPending(true);
     setError("");
     try {
-      const response = await fetch("/api/harness/" + id + (resume ? "/resume" : "/stop-after-round"), { method: "POST" });
+      const path = now ? `/api/jobs/${id}/cancel` : "/api/harness/" + id + (resume ? "/resume" : "/stop-after-round");
+      const response = await fetch(path, { method: "POST" });
       if (!response.ok) {
         const result = await response.json().catch(() => ({}));
         throw new Error(typeof result.detail === "string" ? result.detail : "操作失败，请重试");
@@ -325,17 +430,43 @@ function ContinuousProgress({ id, state, reload }) {
     }
   };
   const analysisPath = "analysis/round_" + progress.last_analysis_round + "/verdict.json";
-  return <section class="card task-panel">
+  const coverage = progress.executed_coverage;
+  const latestFailure = rows.filter((row) => row.status === "failed").at(-1);
+  const active = ["running", "paused"].includes(state.status);
+  return <section class="card task-panel continuous-compact">
     <div class="section-actions">
       <h2>持续泛化</h2>
-      {(state.status === "running" || resume) && <button class="btn" type="button"
-        disabled={pending || (!resume && progress.stop_after_round)} onClick={action}>
-        {resume ? "继续中断的泛化" : progress.stop_after_round ? "将于本轮结束后停止" : "本轮结束后停止"}
-      </button>}
+      {(active || resume) && <div class="head-actions">
+        <button class="btn" type="button" disabled={pending || (!resume && progress.stop_after_round)}
+          onClick={() => action()}>
+          {resume ? "继续中断的泛化" : progress.stop_after_round ? "将于本轮结束后停止" : "本轮结束后停止"}
+        </button>
+        {active && <button class="btn danger" type="button" disabled={pending} onClick={() => action(true)}>
+          立即停止泛化
+        </button>}
+      </div>}
     </div>
     <p>{progress.active_round ? "正在执行第 " + progress.active_round + " 轮" : "已完成 " + (progress.rounds_completed || 0) + " 轮"}
       {progress.stop_reason && " · " + (STOP_REASONS[progress.stop_reason] || progress.stop_reason)}</p>
+    {coverage && <p class="dim">累计 {coverage.unique_models} 个独立模型
+      {progress.latest_round && ` · 上轮新增 ${progress.latest_round.new_models} · 通过 ${progress.latest_round.passed} · 失败 ${progress.latest_round.failed}`}
+      {rows.some((row) => row.status === "pending") && ` · 待执行 ${rows.filter((row) => row.status === "pending").length}`}
+    </p>}
+    {latestFailure && <p>最新失败 <a class="case-name" href={`/jobs/${id}/cases/${latestFailure.caseId}`}>{latestFailure.name}</a></p>}
     {state.status === "running" && progress.waiting_reason && <p class="dim">{progress.waiting_reason}</p>}
+    {coverage && <details>
+      <summary>已执行覆盖 · {coverage.unique_models} 个独立模型
+        {coverage.duplicates > 0 && ` · ${coverage.duplicates} 次重复`}</summary>
+      <p class="dim">Golden {coverage.passed_by_stage.golden || 0} · 转换 {coverage.passed_by_stage.atc_compile || 0}
+        {" · 仿真 "}{coverage.passed_by_stage.funcsim || 0} · 精度 {coverage.passed_by_stage.compare || 0}</p>
+      {!!coverage.potential_gaps.length && <><p>下一轮待确认的组合</p>
+        <ul>{coverage.potential_gaps.map((gap, index) => <li key={index}>{Object.entries(gap.values)
+          .map(([factor, value]) => `${factor} = ${JSON.stringify(value)}`).join(" · ")}</li>)}</ul></>}
+      {!!coverage.recent_failures.length && <><p>近期失败</p>
+        <ul>{coverage.recent_failures.map((item) => <li key={item.case_id}>
+          <a class="case-name" href={`/jobs/${id}/cases/${item.case_id}?stage=${item.stage}`}>{item.name}</a>
+        </li>)}</ul></>}
+    </details>}
     {progress.last_analysis_round && <a class="btn tiny" href={"/api/jobs/" + id + "/files?mode=download&path=" + encodeURIComponent(analysisPath)}>
       下载第 {progress.last_analysis_round} 轮问题分析
     </a>}
@@ -549,6 +680,61 @@ function ResultLink({ path, children }) {
 }
 
 const precisionNumber = (value) => Number.isFinite(value) ? Number(value.toPrecision(6)).toString() : "—";
+
+const COVERAGE_STAGES = [
+  ["plan", "计划"], ["onnx_build", "ONNX"], ["golden", "GT"],
+  ["atc_compile", "转换"], ["funcsim", "仿真"], ["compare", "精度"],
+];
+
+function conclusionPreview(conclusion) {
+  return conclusion.match(/^[^。！？]+[。！？]/)?.[0] || conclusion;
+}
+
+function EvidenceSummary({ rows, state, onGroup }) {
+  const groups = new Map();
+  for (const c of rows) {
+    if (c.status !== "failed") continue;
+    const stage = STAGE_LIST.find(k => c.stages?.[k]?.status === "failed");
+    const error = c.stages?.[stage]?.error || "";
+    const label = stage === "onnx_build" && error.includes("Conv") && (error.includes("通道") || error.includes("推断输出"))
+      ? error.includes("与声明") ? "Conv 输出形状与声明不符" : "Conv 分组与通道冲突"
+      : (STAGE_LABEL[stage] || "未定位阶段") + "异常";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(c.caseId);
+  }
+  const converted = rows.filter(c => c.stages?.atc_compile?.status === "passed").length;
+  const before = rows.filter(c => c.status === "failed" && !["passed","failed"].includes(c.stages?.atc_compile?.status)).length;
+  const conclusion = state.verdict?.conclusion;
+  if (!rows.length) return null;
+  return <section id="verification-summary" class="evidence-summary" aria-label="验证结论">
+    <div class="section-actions"><strong>{state.options?.do_atc
+      ? [converted + " 条模型转换通过", before ? before + " 条在转换前失败" : ""].filter(Boolean).join(" · ")
+      : "本次未启用平台转换"}</strong>
+      <button class="btn tiny" onClick={() => document.getElementById("overview-verdict")?.scrollIntoView({block:"center"})}>
+        {conclusion ? "完整 AI 分析" : state.analyzeStatus === "running" ? "分析中" : "查看分析状态"}
+      </button>
+    </div>
+    {!!groups.size && <div class="head-actions">{Array.from(groups, ([label, ids]) =>
+      <button class="btn tiny" key={label} onClick={() => onGroup({case_ids:ids})}>{label} · {ids.length}</button>)}</div>}
+    {conclusion && <p>{conclusionPreview(conclusion)}</p>}
+  </section>;
+}
+
+function CoverageSummary({ rows, options, selected, onSelect }) {
+  return <section class="overview-coverage" aria-label="阶段用例覆盖">
+    {COVERAGE_STAGES.map(([stage, label]) => {
+      const enabled = stage === "plan" || stageEnabled(stage, options);
+      const count = stage === "plan" ? rows.length : rows.filter((item) => item.stages?.[stage]?.status === "passed").length;
+      const failed = rows.filter(item => item.stages?.[stage]?.status === "failed").length;
+      return <button type="button" class="coverage-step" key={stage} disabled={!enabled}
+        aria-pressed={selected === stage} onClick={() => onSelect(stage)}>
+        <span>{label}</span>
+        <strong>{enabled ? count : "—"}</strong>
+        <small>{!enabled ? "未启用" : stage === "plan" ? "已规划" : `/${count + failed} 通过`}</small>
+      </button>;
+    })}
+  </section>;
+}
 
 function PrecisionOverview({ rows, enabled }) {
   const measured = rows.map((row) => row.stages?.compare?.summary)

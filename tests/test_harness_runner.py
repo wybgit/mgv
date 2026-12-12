@@ -79,8 +79,8 @@ async def test_campaign_tracks_rounds_retains_evidence_and_reproduces(campaign_m
     attempt = manager.case_dir(job, case)
     manifest = json.loads((attempt / "harness-evidence.json").read_text())
     assert manifest["model_sha256"] and manifest["inputs_sha256"]
-    assert "onnx_build/model.onnx" in manifest["retention"]["removed"]
-    assert not (attempt / "onnx_build" / "model.onnx").is_file()
+    assert manifest["retention"] == {"policy": "all", "planned_cleanup": []}
+    assert (attempt / "onnx_build" / "model.onnx").is_file()
     assert not (await manager.rerun_case(job_id, case.case_id, prompt="改规格"))[0]
 
     assert (await manager.rerun_case(job_id, case.case_id))[0]
@@ -211,8 +211,11 @@ async def test_continuous_expands_until_stopped_and_keeps_failed_attempt(campaig
                 self.plans += 1
                 context = json.loads(messages[-1]["content"])
                 assert len(context["recent_results"]) == self.plans - 1
+                assert context["executed_coverage"]["passed_by_stage"]["compare"] == 1
                 return json.dumps({"cases": [{"name": f"case {self.plans}",
                     "intent": f"point {self.plans}", "rebuild_prompt": f"point {self.plans}"}]})
+            if "NPU 单用例结果分析师" in role:
+                return json.dumps({"conclusion": "本次执行已核对", "next_check": ""})
             if "NPU 验证结果分析师" in role:
                 failed = [line.split()[1] for line in messages[1]["content"].splitlines()
                           if line.startswith("## ") and "(status=failed," in line]
@@ -254,16 +257,27 @@ async def test_continuous_expands_until_stopped_and_keeps_failed_attempt(campaig
     assert job.harness_progress["stop_reason"] == "stop_after_round"
     success, failure = job.cases
     assert [success.status, failure.status] == ["passed", "failed"]
+    coverage = job.harness_progress["executed_coverage"]
+    assert coverage["unique_models"] == 1 and coverage["duplicates"] == 1
+    assert coverage["passed_by_stage"]["onnx_build"] == 1
+    assert coverage["recent_failures"][0]["case_id"] == failure.case_id
     directory = manager.case_dir(job, success)
-    assert {str(file.relative_to(directory)) for file in directory.rglob("*") if file.is_file()} == {
-        "generate/ir.json", "continuous-evidence.json",
+    assert {str(file.relative_to(directory)) for file in directory.rglob("*") if file.is_file()} >= {
+        "generate/ir.json", "continuous-evidence.json", "onnx_build/model.onnx",
+        "onnx_build/input/X.bin", "npu/oneclick.log",
     }
+    assert json.loads((directory / "continuous-evidence.json").read_text())["retention"] == "all"
+    from app.stages.case_analysis import case_analysis_path
+    assert all(json.loads(case_analysis_path(manager, job, case).read_text())["conclusion"] for case in job.cases)
     directory = manager.case_dir(job, failure)
     assert (directory / "onnx_build" / "model.onnx").is_file()
     assert (directory / "npu" / "oneclick.log").is_file()
     assert json.loads((directory / "continuous-evidence.json").read_text())["suspected_tool_failure"]
     assert (manager.job_dir(job_id) / "analysis" / "round_2" / "verdict.json").is_file()
     assert job.verdict["scope"]["total"] == 2 and job.verdict["scope"]["reviewed_failed"] == 1
+    assert (await manager.delete(job_id))[0]
+    assert not manager.job_dir(job_id).exists()
+    assert await manager.store.replay(job_id=job_id) == []
 
 
 @pytest.mark.asyncio

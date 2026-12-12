@@ -51,6 +51,9 @@ export function applyEvent(ev) {
       j.status = p.status;
       if (p.clear_verdict) { j.verdict = {}; j.analyzeStatus = "pending"; j.analysisError = ""; j.executionError = ""; }
       break;
+    case "job.git.uploaded":
+      j.options = { ...j.options, git_upload: p };
+      break;
     case "stage.started":
       if (!ev.case_id) {
         const nm = ev.stage || p.stage;
@@ -133,6 +136,11 @@ export function applyEvent(ev) {
       if (c) { c.status = p.status; c.attempt = p.attempt; c.retryUsed = p.retry_used ?? c.retryUsed; }
       break;
     }
+    case "case.analysis.completed": {
+      const c = j.cases[ev.case_id];
+      if (c) c.analysisRevision = ev.id;
+      break;
+    }
     case "llm.delta": {
       const line = { kind: p.kind, text: p.text, stage: ev.stage || null };
       const c = ev.case_id ? j.cases[ev.case_id] : null;
@@ -152,6 +160,9 @@ export function applyEvent(ev) {
       break;
     case "harness.progress":
       j.harnessProgress = p;
+      break;
+    case "job.knowledge.selected":
+      j.options = { ...j.options, scenarios: p.scenarios, knowledge_selection: p.status };
       break;
     case "job.coverage":
       j.coverage = p;
@@ -178,6 +189,7 @@ function snapshotCases(cases, previous) {
   return Object.fromEntries(cases.map((c) => [c.case_id, {
     caseId: c.case_id, name: c.name, intent: c.intent, seq: c.seq, task: c.task, scenario: c.scenario,
     prompt: c.rebuild_prompt || c.intent, history: c.history || {}, harnessRound: c.harness_round,
+    archiveFailureFiles: c.archive_failure_files,
     status: c.status, attempt: c.attempt, retryUsed: c.retry_used,
     stages: c.stages || {}, logs: previous?.[c.case_id]?.logs || [],
   }]));

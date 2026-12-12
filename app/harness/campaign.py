@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import shutil
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..config import write_json
 from .spec import ConvSweep
 from .target import Target
 
@@ -58,34 +58,6 @@ def record_evidence(manager, job, case) -> dict:
         if path.is_file():
             manifest[key] = json.loads(path.read_text(encoding="utf-8"))
 
-    queued = []
-    if job.options["harness"]["retention"] == "failures" and case.status == "passed":
-        queued = [name for name in (
-            "onnx_build/model.onnx", "onnx_build/input", "golden",
-            "npu/input_pkg", "npu/workspace", "npu/run",
-        ) if (attempt / name).exists()]
-
-    def save():
-        temp = attempt / "harness-evidence.tmp"
-        temp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(attempt / "harness-evidence.json")
-
-    manifest["retention"] = {"policy": job.options["harness"]["retention"], "planned_cleanup": queued}
-    save()
-    if queued:
-        removed, errors = [], {}
-        for name in queued:
-            path = attempt / name
-            try:
-                if path.is_symlink() or attempt.resolve() not in path.resolve().parents:
-                    raise ValueError("产物路径超出用例目录")
-                if path.is_dir():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
-                removed.append(name)
-            except (OSError, ValueError) as exc:
-                errors[name] = str(exc)
-        manifest["retention"].update(removed=removed, errors=errors)
-        save()
+    manifest["retention"] = {"policy": "all", "planned_cleanup": []}
+    write_json(attempt / "harness-evidence.json", manifest)
     return manifest["retention"]

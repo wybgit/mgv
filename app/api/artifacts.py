@@ -25,7 +25,7 @@ def create_artifacts_router() -> APIRouter:
     def safe_path(job_id: str, rel: str) -> Path:
         base = (JOBS_DIR / job_id).resolve()
         target = (base / rel).resolve()
-        if not (target == base or base in target.parents):
+        if base.parent != JOBS_DIR.resolve() or base not in target.parents:
             raise HTTPException(400, "路径越界")
         if not target.is_file():
             raise HTTPException(404, "file not found")
@@ -39,6 +39,12 @@ def create_artifacts_router() -> APIRouter:
         if mode == "download":
             return FileResponse(f, filename=f.name)
         suffix = f.suffix.lower()
+        if mode == "tail" and suffix == ".log":
+            with f.open("rb") as stream:
+                stream.seek(max(0, f.stat().st_size - 65536))
+                content = stream.read(65536)
+            return PlainTextResponse(content.decode("utf-8", errors="replace"),
+                                     headers={"Cache-Control": "no-store"})
         if suffix == ".npy":
             arr = np.load(f, allow_pickle=False)
             flat = arr.ravel()
@@ -57,8 +63,9 @@ def create_artifacts_router() -> APIRouter:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
         if suffix in (".txt", ".md", ".log", ".py", ".cfg", ".ini", ".csv", ".dot"):
-            text = f.read_text("utf-8", errors="replace")
-            return PlainTextResponse(text[:MAX_PREVIEW_BYTES])
+            with f.open("rb") as stream:
+                text = stream.read(MAX_PREVIEW_BYTES).decode("utf-8", errors="replace")
+            return PlainTextResponse(text)
         if suffix == ".onnx":
             # netron 前端 XHR 拉原始字节渲染（同源，无 CORS 问题）
             return FileResponse(f, media_type="application/octet-stream",

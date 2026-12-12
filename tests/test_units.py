@@ -41,6 +41,57 @@ def test_validate_ir_good():
     validate_ir(GOOD_IR)
 
 
+def test_shape_contract_preserves_integer_values_for_agent_review():
+    from app.dsl.contract import TensorSpec
+
+    shape = {"name": "shape", "shape": [4], "dtype": "INT64", "values": [1, 4.0, 2, 4]}
+    result = TensorSpec.model_validate(shape).model_dump(mode="json")["values"]
+    assert result == [1, 4, 2, 4]
+    assert all(type(value) is int for value in result)
+    with pytest.raises(ValueError, match="固定数值必须为整数"):
+        TensorSpec.model_validate({**shape, "values": [1, 4, 2.5, 4]})
+
+
+def test_onnx_materializes_a_shared_reshape_constant_once():
+    from app.dsl.ir2onnx import build_onnx, ConvertError
+
+    x = {"Name": "X", "Shape": "1,2", "Data_Type": "float32", "Data_Format": "Online"}
+    middle = {**x, "Name": "R"}
+    out = {**x, "Name": "Y"}
+    shape = {"Name": "S", "Shape": "2", "Data_Type": "int64", "Data_Format": "Offline", "Data_Value": [1, 2]}
+    ir = {"Case_Name": "shared_shape", "Opset": 13, "Model_Inputs": ["X"], "Model_Outputs": ["Y"], "Nodes": [
+        {"Node_Name": "r1", "Op_Type": "Reshape", "Inputs": [x, shape], "Outputs": [middle]},
+        {"Node_Name": "r2", "Op_Type": "Reshape", "Inputs": [middle, {**shape}], "Outputs": [out]},
+    ]}
+    model, _ = build_onnx(ir)
+    assert [tensor.name for tensor in model.graph.initializer] == ["S"]
+    assert [node.input[1] for node in model.graph.node] == ["S", "S"]
+
+    ir["Nodes"][1]["Inputs"][1]["Data_Value"] = [2, 1]
+    with pytest.raises(ConvertError, match="共享离线张量的定义不一致"):
+        build_onnx(ir)
+
+
+def test_agent_admission_checks_reshape_shape_tensor_rank_and_length():
+    from app.harness.agents import _admission
+
+    shape = {"name": "S", "shape": [4], "dtype": "INT64", "values": [1, 4, 2, 4]}
+    contract = {
+        "opset": 13,
+        "inputs": [{"name": "X", "shape": [1, 4, 8], "dtype": "FLOAT"}],
+        "outputs": [{"name": "Y", "shape": [1, 4, 2, 4], "dtype": "FLOAT"}],
+        "initializers": [shape],
+        "nodes": [{"op": "Reshape", "inputs": ["X", "S"], "outputs": ["Y"], "attrs": {}}],
+    }
+    _admission(contract)
+    shape["shape"] = [1, 4, 2, 4]
+    with pytest.raises(ValueError, match="一维 INT64"):
+        _admission(contract)
+    shape["shape"] = [3]
+    with pytest.raises(ValueError, match="形状向量长度"):
+        _admission(contract)
+
+
 def test_validate_ir_alias():
     ir = json.loads(json.dumps(GOOD_IR))
     ir["Nodes"][0]["Op_Type"] = "relu"
@@ -463,6 +514,28 @@ def test_conv_groups_alias_uses_onnx_group_attribute():
     node["Attributes"]["group"] = 1
     with pytest.raises(ConvertError, match="冲突"):
         build_onnx(ir)
+
+
+def test_pad_and_negative_axis_concat_match_reference_shapes():
+    import onnxruntime as ort
+    from app.dsl.ir2onnx import build_onnx
+
+    x = {"Name": "X", "Shape": "1,2", "Data_Type": "float32", "Data_Format": "Online"}
+    pads = {"Name": "P", "Shape": "4", "Data_Type": "int64", "Data_Format": "Offline",
+            "Data_Value": [0, 1, 0, 2]}
+    padded = {"Name": "Z", "Shape": "1,5", "Data_Type": "float32"}
+    y = {"Name": "Y", "Shape": "1,7", "Data_Type": "float32"}
+    ir = {"Case_Name": "pad-concat", "Case_Purpose": "非对称填充和负轴拼接", "Framework": "onnx",
+          "Opset": 13, "Model_Inputs": [x], "Model_Outputs": [y], "Nodes": [
+              {"Node_Name": "pad", "Op_Type": "Pad", "Inputs": [x, pads], "Outputs": [padded],
+               "Attributes": {"mode": "constant"}},
+              {"Node_Name": "concat", "Op_Type": "Concat", "Inputs": [padded, x], "Outputs": [y],
+               "Attributes": {"axis": -1}},
+          ]}
+    model, _ = build_onnx(validate_ir(ir))
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    result, = session.run(None, {"X": np.array([[2, 4]], dtype=np.float32)})
+    np.testing.assert_array_equal(result, [[0, 2, 4, 0, 0, 2, 4]])
 
 
 def test_offline_initializer_is_not_sampled_or_overridden(tmp_path):

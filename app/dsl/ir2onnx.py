@@ -107,18 +107,18 @@ def _infer_shapes(ir: dict) -> dict[str, list[int]]:
         out0 = expect(outs[0], nn) if outs else None
         if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "Dropout", "Identity",
                   "LeakyRelu", "Elu", "Selu", "Abs", "Exp", "Log", "Sqrt",
-                  "Floor", "Ceil", "Neg", "BatchNormalization", "Cast", "Pad",
+                  "Floor", "Ceil", "Neg", "BatchNormalization", "Cast",
                   "PRelu", "HardSigmoid"):
             if in_shp and out0 is not None and in_shp[0] != out0:
                 raise ConvertError(
                     f"{nn}({op}): 输入 {ins[0]} shape {in_shp[0]} 与输出 {outs[0]} {out0} 不一致")
         elif op in ("Add", "Mul", "Sub", "Div", "Min", "Max", "Pow"):
-            if len(in_shp) >= 2 and in_shp[0] != in_shp[1]:
-                # 逐元素算子允许广播，但至少维度要兼容
-                a, b = in_shp[0], in_shp[1]
-                if len(a) != len(b):
-                    raise ConvertError(
-                        f"{nn}({op}): 输入维度不一致 {a} vs {b}（本工具不支持隐式广播改写）")
+            try:
+                exp = list(np.broadcast_shapes(*in_shp))
+            except ValueError as exc:
+                raise ConvertError(f"{nn}({op}): 输入形状无法广播 {in_shp}") from exc
+            if out0 is not None and out0 != exp:
+                raise ConvertError(f"{nn}({op}): 广播输出 {exp} 与声明 {out0} 不一致")
         elif op == "Conv":
             if len(in_shp) >= 2:
                 x, w = in_shp[0], in_shp[1]
@@ -161,22 +161,52 @@ def _infer_shapes(ir: dict) -> dict[str, list[int]]:
         elif op == "MatMul":
             if len(in_shp) >= 2:
                 a, b = in_shp[0], in_shp[1]
-                if a[-1] != b[-2]:
+                a_mat = [1, *a] if len(a) == 1 else a
+                b_mat = [*b, 1] if len(b) == 1 else b
+                if a_mat[-1] != b_mat[-2]:
                     raise ConvertError(
                         f"{nn}(MatMul): 内积维不符 {a} x {b}")
-                exp = a[:-1] + [b[-1]]
+                try:
+                    exp = list(np.broadcast_shapes(a_mat[:-2], b_mat[:-2]))
+                except ValueError as exc:
+                    raise ConvertError(f"{nn}(MatMul): 批次维无法广播 {a} x {b}") from exc
+                if len(a) > 1:
+                    exp.append(a_mat[-2])
+                if len(b) > 1:
+                    exp.append(b_mat[-1])
                 if out0 is not None and out0 != exp:
                     raise ConvertError(f"{nn}(MatMul): 推断输出 {exp} 与声明 {out0} 不一致")
         elif op == "Gemm":
             if len(in_shp) >= 2:
                 a, b = in_shp[0], in_shp[1]
-                exp = [a[0], b[1] if len(b) == 2 else b[0]]
+                if len(a) != 2 or len(b) != 2:
+                    raise ConvertError(f"{nn}(Gemm): A 和 B 须为二维，得到 {a} x {b}")
+                attributes = _node_attributes(node)
+                m, k = a[::-1] if attributes.get("transA") else a
+                other_k, n = b[::-1] if attributes.get("transB") else b
+                if k != other_k:
+                    raise ConvertError(f"{nn}(Gemm): 应用转置后的内积维不符 {k} vs {other_k}")
+                exp = [m, n]
                 if out0 is not None and out0 != exp:
                     raise ConvertError(f"{nn}(Gemm): 推断输出 {exp} 与声明 {out0} 不一致")
         elif op == "Reshape":
             pass  # 由声明决定，ORT 期校验
+        elif op == "Pad" and len(in_shp) >= 2:
+            pads = node["Inputs"][1].get("Data_Value")
+            source = in_shp[0]
+            rank = len(source)
+            if isinstance(pads, list) and all(type(value) is int for value in pads):
+                if len(pads) != 2 * rank:
+                    raise ConvertError(f"{nn}(Pad): pads 须包含每轴的起始和结束填充")
+                exp = [size + start + end for size, start, end in zip(source, pads[:rank], pads[rank:])]
+                if out0 is not None and out0 != exp:
+                    raise ConvertError(f"{nn}(Pad): 推断输出 {exp} 与声明 {out0} 不一致")
         elif op in ("Concat",):
             axis = _attrs_to_onnx(node.get("Attributes")).get("axis", 1)
+            rank = len(in_shp[0])
+            if axis < -rank or axis >= rank:
+                raise ConvertError(f"{nn}(Concat): axis {axis} 超出输入秩 {rank}")
+            axis %= rank
             total = sum(s[axis] for s in in_shp if s)
             base = list(in_shp[0])
             exp = base[:axis] + [total] + base[axis + 1:]
@@ -187,20 +217,38 @@ def _infer_shapes(ir: dict) -> dict[str, list[int]]:
 
 # ---------- 权重 materialize ----------
 
-def _materialize(node: dict, rng: np.random.Generator) -> list[onnx.TensorProto]:
-    """Offline 输入 → initializer。Data_Value 精确 / Data_Range 随机（rng 种子控制）。"""
+def _materialize(nodes: list[dict], rng: np.random.Generator) -> list[onnx.TensorProto]:
+    """Create one initializer per shared offline tensor, in first-use order."""
+    definitions = {}
+    for node in nodes:
+        for tensor in node["Inputs"]:
+            if tensor.get("Data_Format") != "Offline":
+                continue
+            name, shape = tensor["Name"], _shape_list(tensor["Shape"])
+            dtype = tensor.get("Data_Type", "float32")
+            source = None
+            if tensor.get("Data_Value") is not None:
+                source = ("value", tensor["Data_Value"])
+            elif tensor.get("Data_Range") is not None:
+                source = ("range", tuple(tensor["Data_Range"]))
+            if name in definitions:
+                previous_shape, previous_dtype, previous_source = definitions[name]
+                if (shape, dtype) != (previous_shape, previous_dtype) or (
+                    source is not None and previous_source is not None and source != previous_source
+                ):
+                    raise ConvertError(f"{name}: 共享离线张量的定义不一致")
+                if source is None:
+                    continue
+            definitions[name] = (shape, dtype, source)
+
     inits = []
-    for t in node["Inputs"]:
-        if t.get("Data_Format") != "Offline":
-            continue
-        name, shape = t["Name"], _shape_list(t["Shape"])
-        dtype = t.get("Data_Type", "float32")
+    for name, (shape, dtype, source) in definitions.items():
         if dtype not in DTYPE_MAP:
             raise ConvertError(f"{name}: dtype {dtype} 不可 materialize")
         _, np_dtype = DTYPE_MAP[dtype]
         size = int(np.prod(shape)) if shape else 1
-        if "Data_Value" in t and t["Data_Value"] is not None:
-            v = t["Data_Value"]
+        if source is not None and source[0] == "value":
+            v = source[1]
             if isinstance(v, list):
                 if len(v) != size:
                     v = (list(v) * ((size // len(v)) + 1))[:size]  # 广播填充
@@ -208,7 +256,7 @@ def _materialize(node: dict, rng: np.random.Generator) -> list[onnx.TensorProto]
             else:
                 arr = np.full(shape, v, dtype=np_dtype)
         else:
-            lo, hi = t.get("Data_Range", [-0.1, 0.1])
+            lo, hi = source[1] if source is not None else (-0.1, 0.1)
             if np.issubdtype(np_dtype, np.integer):
                 arr = rng.integers(int(lo), int(max(lo + 1, hi)), size=shape).astype(np_dtype)
             else:
@@ -220,10 +268,9 @@ def _materialize(node: dict, rng: np.random.Generator) -> list[onnx.TensorProto]
 def build_onnx(ir: dict, seed: int = 0) -> tuple[onnx.ModelProto, dict]:
     """IR → (ModelProto, 输入采样)。seed 同时控制权重与输入数据。"""
     rng = np.random.default_rng(seed)
-    inits: list[onnx.TensorProto] = []
+    inits = _materialize(ir["Nodes"], rng)
     nodes: list[onnx.NodeProto] = []
     for node in ir["Nodes"]:
-        inits.extend(_materialize(node, rng))
         ins = [t["Name"] for t in node["Inputs"]]
         outs = [t["Name"] for t in node["Outputs"]]
         nodes.append(helper.make_node(
@@ -250,6 +297,11 @@ def build_onnx(ir: dict, seed: int = 0) -> tuple[onnx.ModelProto, dict]:
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", ir["Opset"])])
     model.ir_version = min(model.ir_version, 8)
     onnx.checker.check_model(model)
+    try:
+        model = onnx.shape_inference.infer_shapes(model)
+    except (ValueError, RuntimeError, onnx.shape_inference.InferenceError):
+        # An operator without shape inference can still be valid for ATC verification.
+        pass
     return model, {}
 
 

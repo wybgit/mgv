@@ -8,6 +8,7 @@ from pathlib import Path
 from ..core.runner import Case, Job, JobManager
 from ..llm.client import LLMError
 from ..llm.jsonl import extract_json
+from ..harness.runtime import runtime
 from ..llm.prompts import generator_prompt
 
 
@@ -16,6 +17,10 @@ async def run_generate(mgr: JobManager, job: Job, case: Case) -> dict:
     gdir = mgr.case_dir(job, case) / "generate"
     gdir.mkdir(parents=True, exist_ok=True)
     case.llm_dir = gdir  # 回炉时取上一版错误用
+
+    if case.archive_seed is not None:
+        source = mgr.job_dir(job.job_id) / "archive" / case.case_id / "ir.json"
+        return _save_ir(case, gdir, json.loads(source.read_text("utf-8")))
 
     if case.harness_spec is not None:
         from ..harness.spec import ConvCase, build_ir
@@ -32,6 +37,9 @@ async def run_generate(mgr: JobManager, job: Job, case: Case) -> dict:
     context = job.options.get("seed_reference", {}).get("prompt_context")
     if context and context not in prompt_text:
         prompt_text += "\n\n" + context
+    if case.contract:
+        prompt_text += "\n\n必须保持以下结构化规格中的拓扑、张量名称与顺序、数据和属性：\n"
+        prompt_text += json.dumps(case.contract, ensure_ascii=False)
     messages = generator_prompt(prompt_text, repair_hint)
     (gdir / "prompt.json").write_text(json.dumps(
         {"messages": messages},
@@ -42,7 +50,7 @@ async def run_generate(mgr: JobManager, job: Job, case: Case) -> dict:
                    case_id=case.case_id, stage="generate")
 
     try:
-        answer = await mgr.llm.chat(messages, on_delta=on_delta, temperature=0.1, structured=True)
+        answer = await runtime(mgr, job).chat(messages, on_delta=on_delta, temperature=0.1, structured=True)
     except LLMError as exc:
         (gdir / "llm_raw.txt").write_text(exc.partial, "utf-8")
         (gdir / "llm_error.txt").write_text(str(exc), "utf-8")

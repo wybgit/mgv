@@ -1,0 +1,45 @@
+- description: 两个用例因同一零容差规则归组
+  vars:
+    description: 两个 Conv 输入尺寸的逐元素精度验证
+    audit:
+      case_ids: [conv-small, conv-large]
+      evidence:
+        - {id: E1, case_id: conv-small, diagnostic: exact_tolerance}
+        - {id: E2, case_id: conv-large, diagnostic: exact_tolerance}
+    reports: |
+      ## conv-small (status=failed, attempt=0)
+      - compare: failed，余弦 0.999998，门限 0.95
+      [E1 / 本地核验 / compare/report.json] atol=0、rtol=0，最大绝对误差 0.0004。
+      ## conv-large (status=failed, attempt=0)
+      - compare: failed，余弦 0.999996，门限 0.95
+      [E2 / 本地核验 / compare/report.json] atol=0、rtol=0，最大绝对误差 0.0008。
+    expected: {stage: compare, confidence: confirmed, category: accuracy_issue}
+    fixture: {stage: compare, confidence: confirmed, cause: 两个用例均触发零容差规则, next_check: 核对容差设置}
+- description: 固定权重覆盖归因到 Golden
+  vars:
+    description: 原样复现 Conv
+    audit:
+      case_ids: [conv-weight]
+      evidence:
+        - {id: E1, case_id: conv-weight, diagnostic: initializer_override_confirmed}
+    reports: |
+      ## conv-weight (status=failed, attempt=0)
+      - golden: passed
+      - atc_compile: passed
+      - funcsim: passed
+      - compare: failed，余弦 0.32245，门限 0.95
+      [E1 / 本地核验 / onnx_build/model.onnx] A/B 推理精确重现历史 Golden，历史 Golden 的 W 被采样输入覆盖。使用模型初始化权重后余弦为 0.999994。
+    expected: {stage: golden, confidence: confirmed, category: generator_issue}
+    fixture: {stage: golden, confidence: confirmed, cause: 历史 Golden 使用了采样权重, next_check: 固定内置权重重新比较}
+- description: 只有退出状态时避免确认工具缺陷
+  vars:
+    description: Conv 转换验证
+    audit:
+      case_ids: [conv-incomplete]
+      evidence:   []
+    reports: |
+      ## conv-incomplete (status=failed, attempt=0)
+      - atc_compile: failed，进程返回 1
+      ATC 日志、实际 SoC 和错误码均未提供。
+    expected: {stage: atc_compile, confidence: insufficient}
+    fixture: {stage: atc_compile, confidence: insufficient, cause: 只有转换进程状态, next_check: 收集该次尝试的 ATC 日志}

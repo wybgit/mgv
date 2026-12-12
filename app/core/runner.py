@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -108,13 +110,17 @@ class Case:
     ir: dict | None = None  # 生成后缓存（进程内）
     npu_report: dict | None = None
     compare_result: dict | None = None
+    archive_seed: int | None = None
+    archive_execution: dict | None = None
+    archive_failure_files: list[str] = field(default_factory=list)
+    contract: dict | None = None
 
 
 @dataclass
 class Job:
     job_id: str
     prompt: str
-    status: str = "running"  # running/paused/completed/failed/cancelled/interrupted
+    status: str = "running"  # ready/running/paused/completed/failed/cancelled/interrupted
     options: dict = field(default_factory=dict)
     created_ts: float = field(default_factory=time.time)
     stats: dict = field(default_factory=dict)
@@ -126,6 +132,8 @@ class Job:
     coverage: dict = field(default_factory=dict)
     supplement: dict = field(default_factory=dict)
     harness_progress: dict = field(default_factory=dict)
+    archive_cases: list[dict] = field(default_factory=list)
+    review_plan: list[dict] = field(default_factory=list)
     token: CancelToken = field(default_factory=CancelToken)
     inter_round_stop: CancelToken = field(default_factory=CancelToken)
 
@@ -168,19 +176,27 @@ class JobManager:
                      scenario_ids: list[str] | None = None) -> str:
         return await self._submit(prompt, options, scenario_ids)
 
-    async def revise_plan(self, job_id: str, instruction: str) -> str:
+    async def revise_plan(self, job_id: str, instruction: str, *, replace_prompt: bool = False) -> str:
         original = self.jobs[job_id]
-        if original.status not in {"completed", "failed", "cancelled"}:
-            raise ValueError("请等待原任务结束后再重新拆解")
+        allowed = {"completed", "failed", "cancelled"}
+        if replace_prompt:
+            allowed.update({"interrupted", "review"})
+        if original.status not in allowed:
+            raise ValueError("请等待原任务结束后再提交")
         if "harness" in original.options or original.options.get("model_source"):
             raise ValueError("规格泛化任务可在执行总览追加参数范围")
         options = {key: value for key, value in original.options.items() if key in {
             "do_convert", "do_golden", "do_atc", "do_funcsim", "do_analyze",
-            "retry_budget", "soc", "precision", "scenarios", "use_platform_profile", "seed_reference",
+            "retry_budget", "soc", "precision", "scenarios", "use_platform_profile", "seed_reference", "use_knowledge_base",
+            "review_before_run",
+            "mode", "agent_backend", "max_discussion_rounds", "force_discussion", "batch_limit",
         }}
         if original.options.get("strict_soc"):
             options["use_platform_profile"] = True
         options["parent_job_id"] = job_id
+        if replace_prompt:
+            options["continuous"] = original.options.get("continuous", False)
+            return await self._submit(instruction, options)
         cases = "\n".join(f"- {case.name}：{case.intent[:300]}" for case in original.cases[:16])
         prompt = f"原始需求：{original.prompt}\n已有拆解摘要：\n{cases}\n用户的重新拆解要求：{instruction}"
         return await self._submit(prompt, options)
@@ -190,6 +206,78 @@ class JobManager:
 
     async def submit_prepared_model(self, prompt: str, options: dict, source: dict, directory: Path) -> str:
         return await self._submit(prompt, options, prepared=(source, directory))
+
+    async def restore_case_archive(self, project, definitions, directory, origin, model_source, local_options):
+        for job in self.jobs.values():
+            if job.options.get("case_archive") == origin:
+                return job.job_id, False
+        options = {**local_options, "case_archive": origin,
+                   "archived_environment": project.environment.model_dump(mode="json") if project.environment else None}
+        if model_source is not None:
+            options.update(model_source=model_source, retry_budget=0)
+        job_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+        base_cases = [{
+            **item.model_dump(exclude={"case_id", "seq", "seed", "execution", "dsl_sha256", "failure_files"}),
+            "case_id": f"{job_id}-c{seq}", "seq": seq,
+            "archive_seed": item.seed, "archive_execution": item.execution,
+            "archive_failure_files": item.failure_files,
+        } for seq, item in enumerate(definitions)]
+        job = Job(job_id=job_id, prompt=project.prompt, status="ready", options=options,
+                  archive_cases=base_cases, cases=[Case(job_id=job_id, **item) for item in base_cases])
+        target = self.job_dir(job_id)
+        target.mkdir(parents=True, exist_ok=False)
+        try:
+            for item, case in zip(definitions, job.cases):
+                case_dir = target / "archive" / case.case_id
+                if item.failure_files or item.seed is not None:
+                    case_dir.mkdir(parents=True)
+                if item.seed is not None:
+                    (directory / "cases" / item.case_id / "ir.json").replace(case_dir / "ir.json")
+                if item.failure_files:
+                    (directory / "cases" / item.case_id / "prior-evidence").replace(case_dir / "prior-evidence")
+            if model_source is not None:
+                (directory / "model-source").replace(target / "model-source")
+            await self._db_write(
+                "INSERT INTO jobs(job_id, prompt, status, params, created_ts) VALUES(?,?,?,?,?)",
+                (job_id, job.prompt, job.status, self._job_params(job), job.created_ts))
+        except Exception:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        self.jobs[job_id] = job
+        return job_id, True
+
+    def run_case_archive(self, job_id):
+        job = self.jobs[job_id]
+        if (job.status in {"running", "paused"} or not job.archive_cases
+                or job_id in self._tasks or job_id in self._analysis_tasks):
+            raise ValueError("请等待当前任务执行和分析结束")
+        cases = [case for case in job.cases if case.status in {"pending", "interrupted"}]
+        if not cases:
+            raise ValueError("没有待执行的用例")
+        self._start_execution(job)
+        for case in cases:
+            if case.status == "interrupted":
+                self._restart_case(job, case)
+        self._tasks[job_id] = asyncio.create_task(self._run_job(job, cases))
+
+    def approve_plan(self, job_id, selections):
+        job = self.jobs[job_id]
+        if job.status != "review" or job_id in self._tasks:
+            raise ValueError("当前任务没有待审批的测试计划")
+        by_id = {item["case_id"]: item for item in job.review_plan}
+        edits = {item["case_id"]: item for item in selections}
+        if not edits or len(edits) != len(selections) or not edits.keys() <= by_id.keys():
+            raise ValueError("请选择当前计划中的用例")
+        job.review_plan = [
+            {**item, **edits[item["case_id"]], "harness_round": 1 if job.options.get("continuous") else None}
+            for item in job.review_plan if item["case_id"] in edits
+        ]
+        job.cases = [Case(job_id=job_id, **item) for item in job.review_plan]
+        job.options["plan_approved"] = True
+        self._start_execution(job)
+        for case in job.cases:
+            self._emit_case_created(case)
+        self._tasks[job_id] = asyncio.create_task(self._run_job(job, None if job.options.get("continuous") else job.cases))
 
     async def _submit(self, prompt: str, options: dict | None = None,
                       scenario_ids: list[str] | None = None, *, harness: dict | None = None,
@@ -206,21 +294,38 @@ class JobManager:
         }.items()}, **(options or {})}
         if not opts["do_convert"]:
             raise ValueError("新用例需要启用生成 ONNX")
+        if opts.get("mode") == "full_auto":
+            opts["review_before_run"] = False
+            if opts.get("force_discussion") is None:
+                opts["force_discussion"] = cfg["verify"]["force_discussion"] is True
+            if opts.get("max_discussion_rounds", 3) not in (1, 2, 3):
+                raise ValueError("讨论轮数须在 1 至 3 之间")
         if opts["do_funcsim"] and not opts["do_atc"]:
             raise ValueError("指令仿真需要先启用模型转换")
         if opts.get("continuous"):
             if not all(opts[key] for key in ("do_convert", "do_golden", "do_atc", "do_funcsim")):
                 raise ValueError("持续泛化需要启用生成 ONNX、Golden 推理、模型转换和指令仿真")
             opts["use_platform_profile"] = True
-        from ..scenarios import scenario_matches, select_scenarios
-        if harness is None and not opts.get("parent_job_id"):
-            opts["scenarios"] = [s for s in select_scenarios(scenario_ids or []) if scenario_matches(s)]
+        from ..scenarios import list_scenarios, scenario_matches, select_scenarios
+        if harness is None and opts.get("use_knowledge_base"):
+            opts["knowledge_candidates"] = [
+                s for s in list_scenarios()
+                if scenario_matches(s, target=opts.get("soc"), operators=s.get("operators") or ())
+            ]
+            opts["scenarios"] = []
+        elif harness is None and not opts.get("parent_job_id"):
+            scenarios = select_scenarios(scenario_ids or [])
+            incompatible = [s["name"] for s in scenarios
+                            if not scenario_matches(s, target=opts.get("soc"), operators=s.get("operators") or ())]
+            if incompatible:
+                raise ValueError("所选子场景与当前平台或规划模式不匹配：" + "、".join(incompatible))
+            opts["scenarios"] = scenarios
         else:
             opts.setdefault("scenarios", [])
         if prepared is not None:
             opts.update(model_source=prepared[0], retry_budget=0)
         if harness is not None:
-            opts["harness"] = harness
+            opts["harness"] = {**harness, "retention": "all"}
             opts["docker_image"] = opts.get("docker_image") or cfg["npu"]["image"]
             if opts["do_atc"] and not opts.get("docker_image_id"):
                 from ..tools.mindcmd_adapter import ToolError, resolve_image
@@ -352,23 +457,55 @@ class JobManager:
         job = self.jobs.get(job_id)
         if not job:
             return False, "job not found"
-        if job.status in ("running", "paused") or job_id in self._analysis_tasks:
+        if job.status in ("running", "paused") or job_id in self._tasks or job_id in self._analysis_tasks:
             return False, "任务正在执行或分析，请等待结束"
-        self._tasks.pop(job_id, None)
         self.jobs.pop(job_id, None)
-        d = self.job_dir(job_id)
-        residual = False
-        if d.exists():
-            import shutil
-            shutil.rmtree(d, ignore_errors=True)
-            residual = d.exists()  # docker root 产物删除失败 → 提示残留
-        if self.store._db is not None:
-            await self.store._db.execute("DELETE FROM jobs WHERE job_id=?", (job_id,))
-            await self.store._db.execute("DELETE FROM cases WHERE job_id=?", (job_id,))
-            await self.store._db.commit()
-        if residual:
-            return True, (f"已删除（部分 docker 产物权限不足未能清理: {d}，可用容器内 root 手动删）")
+
+        async def purge():
+            directory = self.job_dir(job_id)
+            image = job.options.get("docker_image_id") or job.options.get("docker_image")
+            await asyncio.to_thread(self._delete_artifacts, directory, image)
+            if self.store._db is not None:
+                await asyncio.gather(*self._db_writes, return_exceptions=True)
+                await self.store._write_q.join()
+                await self.store._db.execute("DELETE FROM events WHERE job_id=?", (job_id,))
+                await self.store._db.execute("DELETE FROM cases WHERE job_id=?", (job_id,))
+                await self.store._db.execute("DELETE FROM jobs WHERE job_id=?", (job_id,))
+                await self.store._db.commit()
+
+        deletion = asyncio.create_task(purge())
+        try:
+            await asyncio.shield(deletion)
+        except asyncio.CancelledError:
+            try:
+                await deletion
+            except Exception:
+                self.jobs[job_id] = job
+            raise
+        except Exception as exc:
+            self.jobs[job_id] = job
+            return False, f"任务未能删除，可重试。{exc}"
         return True, "已删除"
+
+    @staticmethod
+    def _delete_artifacts(directory: Path, image: str | None):
+        if directory.is_symlink() or directory.resolve().parent != JOBS_DIR.resolve():
+            raise ValueError("任务产物路径超出任务目录")
+        if not directory.exists():
+            return
+        try:
+            shutil.rmtree(directory)
+        except PermissionError:
+            if not image:
+                raise
+            # Repair access to directories created by the ATC container, confined to this task.
+            subprocess.run([
+                "docker", "run", "--rm", "--pull=never", "--network=none", "--user", "0:0",
+                "--mount", f"type=bind,src={directory.resolve()},dst=/job",
+                "--entrypoint", "/bin/sh", image, "-c",
+                "find /job -xdev -type d -exec chmod a+rwx {} +",
+            ], check=True, capture_output=True, timeout=60)
+            shutil.rmtree(directory)
 
     async def rerun_case(self, job_id: str, case_id: str, from_stage: str | None = None,
                          prompt: str | None = None) -> tuple[bool, str]:
@@ -420,6 +557,9 @@ class JobManager:
         prompt_changed = prompt is not None and prompt != (case.rebuild_prompt or case.intent)
         if prompt_changed:
             case.rebuild_prompt = prompt
+            case.archive_seed = None
+            case.contract = None
+            case.archive_execution = None
             job.coverage = {}
             job.supplement = {}
             self._persist_job(job)
@@ -462,7 +602,7 @@ class JobManager:
     def _append_cases(self, job: Job, candidates: list[dict]) -> list[str]:
         if "harness" in job.options or job.options.get("model_source"):
             raise ValueError("该任务的用例由已确认的规格或原始模型决定")
-        if job.status in ("running", "paused") or job.job_id in self._analysis_tasks:
+        if job.status in ("running", "paused", "review") or job.job_id in self._analysis_tasks:
             raise ValueError("请等待当前任务执行或分析结束")
         if job.status == "interrupted" and job.options.get("continuous"):
             raise ValueError("中断的泛化任务须先继续整个任务")
@@ -476,7 +616,7 @@ class JobManager:
                 case_id=f"{job.job_id}-m{uuid.uuid4().hex[:12]}",
                 job_id=job.job_id, name=self._unique_name(base, used), intent=item["intent"],
                 task=item["task"] or item["name"], scenario=scenario,
-                rebuild_prompt=item["rebuild_prompt"], seq=seq + offset,
+                rebuild_prompt=item["rebuild_prompt"], seq=seq + offset, contract=item.get("contract"),
             ))
         self._start_execution(job)
         job.cases.extend(cases)
@@ -500,7 +640,7 @@ class JobManager:
         job = self.jobs[job_id]
         if "harness" in job.options or job.options.get("model_source"):
             raise ValueError("该任务的用例由已确认的规格或原始模型决定")
-        if job.status in ("running", "paused") or job_id in self._analysis_tasks:
+        if job.status in ("running", "paused", "review") or job_id in self._analysis_tasks:
             raise ValueError("请等待当前任务执行或分析结束")
         if job.status == "interrupted" and job.options.get("continuous"):
             raise ValueError("中断的泛化任务须先继续整个任务")
@@ -558,7 +698,8 @@ class JobManager:
         async def review():
             async with self.pools.llm:
                 for attempt in range(2):
-                    answer = await self.llm.chat(messages, temperature=0.1, structured=True)
+                    from ..harness.runtime import runtime
+                    answer = await runtime(self, job).chat(messages, temperature=0.1, structured=True)
                     try:
                         result = extract_json(answer)
                         if not isinstance(result.get("summary"), str) or not result["summary"].strip():
@@ -591,6 +732,7 @@ class JobManager:
             "seq": case.seq, "rebuild_prompt": case.rebuild_prompt, "task": case.task,
             "scenario": case.scenario,
             "harness_spec": case.harness_spec, "harness_round": case.harness_round,
+            "contract": case.contract,
         }, case_id=case.case_id)
         self.persist_case(case)
 
@@ -602,16 +744,20 @@ class JobManager:
         number = case.attempt if attempt is None else attempt
         return self.job_dir(job.job_id) / "cases" / case.case_id / f"attempt_{number}"
 
-    def _persist_job(self, job: Job):
-        if self.store._db is None:
-            return
-        row = (job.status,
-               json.dumps({"options": job.options, "stats": job.stats,
+    @staticmethod
+    def _job_params(job: Job):
+        return json.dumps({"options": job.options, "stats": job.stats,
                            "verdict": job.verdict, "coverage": job.coverage, "prompt": job.prompt,
                            "execution_error": job.execution_error,
                            "analysis_status": job.analysis_status, "analysis_error": job.analysis_error,
-                           "harness_progress": job.harness_progress}, ensure_ascii=False),
-               job.job_id)
+                           "harness_progress": job.harness_progress, "archive_cases": job.archive_cases,
+                           "review_plan": job.review_plan},
+                          ensure_ascii=False)
+
+    def _persist_job(self, job: Job):
+        if self.store._db is None:
+            return
+        row = (job.status, self._job_params(job), job.job_id)
         self._write_q_put("UPDATE jobs SET status=?, params=? WHERE job_id=?", row)
 
     def _write_q_put(self, sql: str, args: tuple):
@@ -648,13 +794,16 @@ class JobManager:
     # ---------- 执行 ----------
     async def _run_job(self, job: Job, cases: list[Case] | None = None):
         try:
+            if cases is None and job.options.get("review_before_run") and not job.options.get("plan_approved"):
+                await self._stage_plan(job, for_review=True)
+                return
             if job.options.get("continuous"):
                 from ..harness.continuous import run_continuous, run_continuous_case
 
                 if cases is None:
                     await run_continuous(self, job)
                     if (job.options.get("do_analyze") and not job.token.cancelled
-                            and any(case.status == "failed" for case in job.cases)):
+                            and job.cases and (job.options.get("mode") == "full_auto" or any(case.status == "failed" for case in job.cases))):
                         await self._stage_analyze(job)
                 else:
                     await asyncio.gather(*(run_continuous_case(self, job, case) for case in cases))
@@ -881,22 +1030,31 @@ class JobManager:
             await evidence
             raise
 
-    async def _stage_plan(self, job: Job):
+    async def _stage_plan(self, job: Job, *, for_review=False):
         from ..stages.plan import run_plan
         self.store.emit(job.job_id, "stage.started", {"stage": "plan"})
         t0 = time.time()
         try:
             cases = await job.token.run(run_plan(self, job))
-            job.cases = cases
             used: set[str] = set()
             for c in cases:
                 base = f"{c.scenario} · {c.name}" if c.scenario else c.name
                 c.name = self._unique_name(base, used)
-                self._emit_case_created(c)
+            if for_review:
+                job.review_plan = [{key: getattr(case, key) for key in
+                                    ("case_id", "name", "intent", "seq", "rebuild_prompt", "task", "scenario", "contract")}
+                                   for case in cases]
+                job.status = "review"
+            else:
+                job.cases = cases
+                for case in cases:
+                    self._emit_case_created(case)
             self.store.emit(job.job_id, "stage.completed",
                             {"stage": "plan", "summary": {"cases": len(cases)},
                              "elapsed_s": round(time.time() - t0, 1)})
             self._persist_job(job)
+            if for_review:
+                self.store.emit(job.job_id, "job.status", {"status": "review"})
         except (JobCancelled, asyncio.CancelledError) as exc:
             self._emit_stopped_stage(job, "plan", "cancelled" if isinstance(exc, JobCancelled) else "interrupted")
             raise
@@ -922,6 +1080,22 @@ class JobManager:
         job.analysis_status = "running"
         job.analysis_error = ""
         self._analysis_tasks[job_id] = asyncio.create_task(analyze())
+
+    async def analyze_case_attempt(self, job: Job, case: Case):
+        from ..stages.case_analysis import analyze_case
+
+        if job.status in ("running", "paused") or job.job_id in self._analysis_tasks:
+            raise ValueError("任务执行或分析结束后可手动分析本次尝试")
+
+        async def analyze():
+            try:
+                return await analyze_case(self, job, case)
+            finally:
+                self._analysis_tasks.pop(job.job_id, None)
+
+        task = asyncio.create_task(analyze())
+        self._analysis_tasks[job.job_id] = task
+        return await asyncio.shield(task)
 
     async def _stage_analyze(self, job: Job, *, token: CancelToken | None = None,
                              cases: list[Case] | None = None, round_number: int | None = None):
@@ -965,12 +1139,12 @@ class JobManager:
 
     async def _run_case(self, job: Job, case: Case):
         stages = self._enabled_stages(job)
-        if case.harness_spec is not None:
+        if case.harness_spec is not None or case.archive_seed is not None:
             stages = [{**stage, "pool": None} if stage["name"] == "generate" else stage
                       for stage in stages]
         case.status = "running"
         self.persist_case(case)
-        budget = 0 if case.harness_spec is not None else job.options.get("retry_budget", 3)
+        budget = 0 if case.harness_spec is not None or case.archive_seed is not None else job.options.get("retry_budget", 3)
         while True:
             failed_stage = await self._run_chain(job, case, stages)
             if failed_stage is None:
@@ -1000,6 +1174,20 @@ class JobManager:
             case.status = "running"
             self.persist_case(case)
         self._complete_case(job, case)
+        await self._analyze_completed_case(job, case)
+
+    async def _analyze_completed_case(self, job: Job, case: Case):
+        if self.llm is not None and job.options.get("do_analyze", True) and case.status in ("passed", "failed"):
+            from ..stages.case_analysis import analyze_case
+
+            try:
+                await job.token.run(analyze_case(self, job, case))
+            except JobCancelled:
+                pass
+            except OSError as exc:
+                self.store.emit(job.job_id, "stage.log",
+                                {"line": f"单用例分析产物读写失败：{exc}", "level": "warn"},
+                                case_id=case.case_id, stage="analyze")
 
     def _complete_case(self, job: Job, case: Case):
         self.store.emit(job.job_id, "case.completed",
@@ -1067,7 +1255,9 @@ class JobManager:
                 elapsed = round(time.time() - t0, 1)
                 case.stages[name] = {"status": "failed", "error": error, "attempt": case.attempt,
                                      "elapsed_s": elapsed, "triage": triage, "retryable": triage == "generator_fault"}
-                summary = None
+                summary = getattr(exc, "stage_summary", None)
+                if summary:
+                    case.stages[name]["summary"] = summary
                 if name == "compare" and case.compare_result:
                     summary = {k: v for k, v in case.compare_result.items() if k != "tensors"}
                     case.stages[name]["summary"] = summary
@@ -1099,6 +1289,7 @@ class JobManager:
             failed = await self._run_chain(job, case, stages)
             case.status = "cancelled" if job.token.cancelled else "failed" if failed else "passed"
             self._complete_case(job, case)
+            await self._analyze_completed_case(job, case)
             if job.options.get("do_analyze", True) and not job.token.cancelled:
                 await self._stage_analyze(job)
             await self._finish(job)
@@ -1145,6 +1336,23 @@ class JobManager:
         self._tasks.pop(job.job_id, None)
 
     # ---------- 查询 ----------
+    @staticmethod
+    def _evidence_summary(job):
+        if job.status == "failed" and not job.cases:
+            return "执行前失败"
+        if job.status != "completed" or not job.cases:
+            return ""
+        failed = [c for c in job.cases if c.status == "failed"]
+        if failed:
+            groups = {"模型生成" if stage in ("generate", "ir_check", "onnx_build")
+                      else {"golden": "参考推理", "atc_compile": "转换", "funcsim": "仿真",
+                            "compare": "精度"}.get(stage, "执行")
+                      for c in failed for stage, info in c.stages.items() if info.get("status") == "failed"}
+            return (next(iter(groups)) if len(groups) == 1 else "执行") + "异常"
+        if all(c.stages.get("compare", {}).get("status") == "passed" for c in job.cases):
+            return "比对通过"
+        return "未完成比对"
+
     async def list_jobs(self, status: str | None = None, q: str | None = None):
         out = []
         for job in sorted(self.jobs.values(), key=lambda j: -j.created_ts):
@@ -1152,14 +1360,16 @@ class JobManager:
                 continue
             if q and q.lower() not in job.prompt.lower() and q.lower() not in job.job_id.lower():
                 continue
-            total = len(job.cases)
+            total = len(job.review_plan) if job.status == "review" else len(job.cases)
             passed = sum(1 for c in job.cases if c.status == "passed")
             out.append({
                 "job_id": job.job_id, "prompt": job.prompt[:120],
                 "status": job.status, "created_ts": job.created_ts,
+                "soc": job.options.get("soc") if job.options.get("do_atc") else None,
                 "total_cases": total, "passed_cases": passed,
                 "failed_cases": sum(c.status == "failed" for c in job.cases),
                 "active_round": job.harness_progress.get("active_round"),
+                "evidence_summary": self._evidence_summary(job),
                 "verdict": job.verdict.get("category", ""),
             })
         return out
@@ -1181,6 +1391,9 @@ class JobManager:
                 "seq": c.seq, "status": c.status, "attempt": c.attempt,
                 "task": c.task, "scenario": c.scenario, "history": c.history,
                 "harness_spec": c.harness_spec, "harness_round": c.harness_round,
+                "contract": c.contract,
+                "archive_execution": c.archive_execution,
+                "archive_failure_files": c.archive_failure_files,
                 "rebuild_prompt": c.rebuild_prompt or c.intent,
                 "retry_used": c.retry_used,
                 "stages": c.stages,
@@ -1255,8 +1468,12 @@ class JobManager:
             if status == "failed" and not job.execution_error:
                 job.execution_error = next((str(ev.payload.get("error", ""))[:500]
                                             for ev in reversed(evs) if ev.type == "job.failed"), "")
-            case_map: dict[str, Case] = {}
-            order: list[str] = []
+            job.archive_cases = params_d.get("archive_cases", [])
+            job.review_plan = params_d.get("review_plan", [])
+            case_map = {item["case_id"]: Case(job_id=job_id, **item) for item in job.archive_cases}
+            if job.options.get("plan_approved"):
+                case_map.update({item["case_id"]: Case(job_id=job_id, **item) for item in job.review_plan})
+            order = list(case_map)
             # cases 表兜底：旧版事件 payload 不含 rebuild_prompt 时从表列恢复
             async with self.store._db.execute(
                     "SELECT case_id, rebuild_prompt FROM cases WHERE job_id=?",
@@ -1270,10 +1487,12 @@ class JobManager:
                              intent=p["intent"], seq=p.get("seq", 0), task=p.get("task", ""),
                              scenario=p.get("scenario", ""),
                              harness_spec=p.get("harness_spec"), harness_round=p.get("harness_round"),
+                             contract=p.get("contract"),
                              rebuild_prompt=p.get("rebuild_prompt")
                              or saved_rp.get(cid, ""))
+                    if cid not in case_map:
+                        order.append(cid)
                     case_map[cid] = c
-                    order.append(c.case_id)
                 elif ev.type == "harness.progress":
                     job.harness_progress = dict(p)
                 elif ev.type == "harness.round.completed":
@@ -1290,6 +1509,10 @@ class JobManager:
                             c.history[c.attempt]["prompt"] = p["previous_prompt"]
                     c.status, c.attempt = "running", p["attempt"]
                     c.rebuild_prompt = p.get("rebuild_prompt", c.rebuild_prompt)
+                    if p.get("clear_coverage"):
+                        c.archive_seed = None
+                        c.contract = None
+                        c.archive_execution = None
                     c.retry_used = p.get("retry_used", c.retry_used)
                     for stage in p["stages"]:
                         c.stages.pop(stage, None)

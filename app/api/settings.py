@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from .. import config
 from ..compare import PrecisionPolicy
+from ..git_cases import RepositorySettings
 from ..harness.target import TARGET_PATTERN
 from ..tools.mindcmd_adapter import ToolError, docker_output, resolve_image, validate_image
 
@@ -32,6 +33,17 @@ def create_settings_router() -> APIRouter:
     @r.put("/api/settings")
     async def put_settings(cfg: dict):
         cfg.pop("scenarios", None)  # The scenario catalog has its own write endpoint.
+        if "verify" in cfg:
+            verify = cfg["verify"]
+            if not isinstance(verify, dict) or (
+                "force_discussion" in verify and not isinstance(verify["force_discussion"], bool)
+            ):
+                raise HTTPException(422, "强制开启讨论须为布尔值")
+        if "git_cases" in cfg:
+            try:
+                cfg["git_cases"] = RepositorySettings.model_validate(cfg["git_cases"]).checked().model_dump()
+            except ValueError as exc:
+                raise HTTPException(422, "用例 Git 仓库配置无效，请检查地址、分支和工程目录") from exc
         if "image" in cfg.get("npu", {}):
             try:
                 cfg["npu"]["image"] = validate_image(cfg["npu"]["image"])

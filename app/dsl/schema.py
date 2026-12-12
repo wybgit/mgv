@@ -112,6 +112,9 @@ def validate_ir(ir: dict) -> dict:
             tctx = f"{key}[{j}]"
             if not isinstance(t, dict) or "Name" not in t:
                 raise IRCheckError(f"{tctx}: 必须是含 Name 的对象或张量名字符串，得到 {t!r}")
+            name = t["Name"]
+            if not isinstance(name, str) or not name or name in {".", ".."} or any(ch in name for ch in "/\\\0"):
+                raise IRCheckError(f"{tctx}: 模型输入输出名称不可包含路径字符")
             ref = declared_by_name.get(t["Name"], {})
             merged = {**ref, **t}  # 显式声明优先，缺项回退节点声明
             _check_shape(merged.get("Shape"), f"{tctx}.Shape")
@@ -120,6 +123,7 @@ def validate_ir(ir: dict) -> dict:
         ir[key] = norm
 
     seen_outputs: dict[str, str] = {}  # tensor 名 -> producer 节点
+    tensor_contracts = {}
     node_names: set[str] = set()
     unknown_ops: list[str] = []
 
@@ -168,6 +172,11 @@ def validate_ir(ir: dict) -> dict:
                 raise IRCheckError(
                     f"{octx}: 输出 {on!r} 已由 {seen_outputs[on]} 产出（张量名冲突）")
             seen_outputs[on] = nn
+        for tensor in node["Inputs"] + node["Outputs"]:
+            name = tensor["Name"]
+            signature = (tuple(int(dim) for dim in tensor["Shape"].split(",")), tensor["Data_Type"])
+            if tensor_contracts.setdefault(name, signature) != signature:
+                raise IRCheckError(f"{nn}: 张量 {name!r} 在各节点的形状或类型不一致")
 
     if unknown_ops:
         raise IRCheckError("非白名单算子: " + "; ".join(unknown_ops))
@@ -185,17 +194,17 @@ def validate_ir(ir: dict) -> dict:
         return set(out)
 
     model_inputs = _names(ir["Model_Inputs"])
+    available = model_inputs | _collect_offline_names(ir)
     for i, node in enumerate(ir["Nodes"]):
         for j, t in enumerate(node["Inputs"]):
             name = t["Name"]
-            if name in seen_outputs or name in model_inputs:
+            if name in available:
                 continue
-            if t.get("Data_Format") == "Offline":
-                continue  # 权重输入，允许悬空（由 materialize 生成）
-            if name in _collect_offline_names(ir):
-                continue
+            if name in seen_outputs:
+                raise IRCheckError(f"Nodes[{i}].Inputs[{j}]: 张量 {name!r} 必须先由上游节点产出")
             raise IRCheckError(
                 f"Nodes[{i}].Inputs[{j}]: {name!r} 既非模型输入也非任何节点输出")
+        available.update(tensor["Name"] for tensor in node["Outputs"])
     for o in _names(ir["Model_Outputs"]):
         if o not in seen_outputs:
             raise IRCheckError(f"Model_Outputs 中的 {o!r} 无产出节点")

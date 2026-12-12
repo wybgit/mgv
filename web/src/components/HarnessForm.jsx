@@ -20,7 +20,7 @@ async function post(path, payload) {
   return result;
 }
 
-function SubmissionReview({ image, images, included, excluded, selectedCount, targets, submitting }) {
+function SubmissionReview({ image, images, included, excluded, knowledgeStatus, targets, submitting }) {
   const target = targets.length > 0;
   const stages = ["DSL 生成与 IR 校验", "ONNX 生成与验收", "Golden 参考推理"];
   if (target) stages.push("模型转换", "指令仿真", "精度比对");
@@ -30,7 +30,7 @@ function SubmissionReview({ image, images, included, excluded, selectedCount, ta
     <dl class="harness-metrics">
       <div>
         <dt>采用的场景</dt>
-        <dd>{included || (selectedCount ? "无适用场景" : "未选择场景")}</dd>
+        <dd>{included || (knowledgeStatus === "failed" ? "知识库匹配失败" : knowledgeStatus ? "无适用测试点" : "未启用知识库")}</dd>
       </div>
       {excluded && <div>
         <dt>未采用的场景</dt>
@@ -64,7 +64,7 @@ export function HarnessForm({ initial }) {
   const [answer, setAnswer] = useState("");
   const [planInvalidated, setPlanInvalidated] = useState(false);
   const planningRevision = useRef(0);
-  const [scenarioIds, setScenarioIds] = useState(initial.scenarioIds);
+  const [useKnowledge, setUseKnowledge] = useState(Boolean(initial.scenarioIds?.length));
   const [targets, setTargets] = useState(initial.target ? [initial.target] : []);
   const [platforms, setPlatforms] = useState(null);
   const [platformError, setPlatformError] = useState(false);
@@ -77,7 +77,6 @@ export function HarnessForm({ initial }) {
   const [precision, setPrecision] = useState(null);
   const [roundTime, setRoundTime] = useState("1200");
   const [disk, setDisk] = useState("");
-  const [retention, setRetention] = useState("all");
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const useAtc = targets.length > 0;
@@ -124,7 +123,7 @@ export function HarnessForm({ initial }) {
       if (!plan?.sweep) {
         const result = await post("/api/harness/plan", {
           description: plan?.session_id ? answer : description, session_id: plan?.session_id,
-          target: singleTarget, targets: selectedGroup, scenario_ids: scenarioIds, activation: activation || null,
+          target: singleTarget, targets: selectedGroup, use_knowledge_base: useKnowledge, activation: activation || null,
           image: singleTarget && image.trim() ? image.trim() : null,
         });
         if (revision !== planningRevision.current) return;
@@ -138,7 +137,7 @@ export function HarnessForm({ initial }) {
           targets: selectedGroup,
           campaign: {
             sweep: plan.sweep, target: singleTarget, activation: activation || null, max_rounds: rounds ? Number(rounds) : null,
-            max_cases: Number(limit), cases_per_round: Number(batch), retention,
+            max_cases: Number(limit), cases_per_round: Number(batch),
             round_timeout_s: roundTime ? Number(roundTime) : null, max_disk_mb: disk ? Number(disk) : null,
           },
           options: { do_atc: useAtc, do_funcsim: useAtc, precision: useAtc && precision ? precisionPayload(precision) : null },
@@ -167,8 +166,8 @@ export function HarnessForm({ initial }) {
         onChange={(e) => { setActivation(e.target.value); invalidatePlan(); }}>
         <option value="">Conv</option><option value="Relu">Conv → Relu</option>
       </select></label>
-      <fieldset class="harness-scenario-options" aria-label="测试场景选项" disabled={!!pending}>
-        <ScenarioPicker harness selected={scenarioIds} onSelect={(ids) => { setScenarioIds(ids); invalidatePlan(); }} />
+      <fieldset class="harness-scenario-options" aria-label="测试知识库选项" disabled={!!pending}>
+        <ScenarioPicker harness enabled={useKnowledge} onToggle={(value) => { setUseKnowledge(value); invalidatePlan(); }} />
       </fieldset>
       <fieldset class="harness-scenario-options" disabled={!!pending}>
         <legend>执行平台</legend>
@@ -230,13 +229,10 @@ export function HarnessForm({ initial }) {
                 placeholder="按轮检查，可留空" onInput={(e) => setDisk(e.target.value)} /></label></div>
             </div>
           </details>
-          <label>产物保留<select value={retention} onChange={(e) => setRetention(e.target.value)}>
-            <option value="all">保留全部产物</option>
-            <option value="failures">仅保留失败用例的大体积产物</option>
-          </select></label>
+          <p class="dim">所有执行产物保留到任务删除。</p>
         </fieldset>
         <SubmissionReview image={plan.image} images={plan.images} included={included} excluded={excluded}
-          selectedCount={scenarioIds.length} targets={targets} submitting={pending === "run"} />
+          knowledgeStatus={plan.knowledge_status} targets={targets} submitting={pending === "run"} />
       </>}
       {error && <div class="err" role="alert">{error}</div>}
       <button class="btn primary" type="submit" disabled={!platforms || !!pending || !description.trim() || (!!plan?.clarifications?.length && !answer.trim())}>

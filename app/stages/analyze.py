@@ -8,6 +8,7 @@ import json
 
 from ..core.runner import Case, Job, JobManager, STAGE_ORDER
 from ..llm.jsonl import extract_json
+from ..harness.runtime import runtime
 from ..llm.prompts import FAILURE_ANALYSIS_VERSION, analyst_prompt
 from .analysis_evidence import ARTIFACT_CASE_LIMIT, CASE_LIMIT, collect_case_artifacts
 
@@ -113,7 +114,7 @@ async def run_analyze(mgr: JobManager, job: Job, *, cases: list[Case] | None = N
         mgr.store.emit(job.job_id, "llm.delta", {"kind": kind, "text": text}, stage="analyze")
 
     for attempt in range(2):
-        answer = await mgr.llm.chat(messages, temperature=0.1, structured=True, on_delta=publish)
+        answer = await runtime(mgr, job).chat(messages, temperature=0.1, structured=True, on_delta=publish)
         try:
             verdict = extract_json(answer)
             if verdict.get("category") not in VERDICT_CATEGORIES:
@@ -122,6 +123,8 @@ async def run_analyze(mgr: JobManager, job: Job, *, cases: list[Case] | None = N
                 raise ValueError("缺少结论")
             if not isinstance(verdict.get("advice"), str):
                 raise ValueError("advice 必须为字符串")
+            if verdict["category"] == "pass" and any(case.status != "passed" for case in ordered):
+                raise ValueError("存在失败或未完成用例，禁止将整项验证判定为 pass")
             verdict["findings"] = _validate_findings(verdict, ordered, evidence)
         except (TypeError, ValueError) as exc:
             if attempt:

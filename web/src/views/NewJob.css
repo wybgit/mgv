@@ -18,6 +18,13 @@
 }
 
 .compose-options h2 { font-size: 17px; }
+.compose-summary p { margin: 4px 0; font-size: 13px; font-weight: 600; }
+.compose-advanced { border-top: 1px solid var(--line); padding-top: 10px; }
+.compose-advanced > summary { cursor: pointer; font-weight: 600; }
+.compose-advanced-body { display: grid; gap: 10px; margin-top: 12px; }
+.compose-advanced-body > input { width: min(100%, 10rem); }
+.compose-submit { display: grid; gap: 8px; }
+.compose-agent-options { display: grid; gap: 8px; }
 .compose-mode {
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -184,6 +191,16 @@
 }
 
 @media (max-width: 600px) {
+  .new-job .job-compose { padding-bottom: 78px; }
+  .compose-submit {
+    position: fixed;
+    z-index: 3;
+    inset-inline: 0;
+    bottom: 0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+  }
   .job-compose .compose-main,
   .job-compose .compose-options,
   .scenario-dialog-header,
@@ -191,3 +208,9 @@
     padding-inline: 12px;
   }
 }
+
+.new-job .compose-submit label { display:flex; flex-direction:row; align-items:center; gap:8px; }
+.new-job .compose-submit input[type=checkbox] { width:15px; }
+.new-job .compose-agent-options .row { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+.new-job .compose-agent-options .row > div:first-child { grid-column:1/-1; }
+.new-job .compose-options { gap:10px; }

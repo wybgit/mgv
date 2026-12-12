@@ -8,11 +8,11 @@ export function FileViewer({ jobId, file, onClose }) {
   useLayoutEffect(() => { drawer.current.showModal(); }, []);
 
   const name = file.path.split("/").pop();
-  const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
   const src = `/api/jobs/${jobId}/files?path=${encodeURIComponent(file.path)}`;
+  const model = /\.onnx$/i.test(name);
 
   return (
-    <dialog class="fv" ref={drawer} aria-labelledby="file-viewer-title" onClose={onClose}
+    <dialog class={"fv" + (model ? " fv-model" : "")} ref={drawer} aria-labelledby="file-viewer-title" onClose={onClose}
       onClick={(e) => { if (e.target === e.currentTarget) drawer.current.close(); }}>
       <header class="fv-head">
         <Box size={16} />
@@ -22,16 +22,54 @@ export function FileViewer({ jobId, file, onClose }) {
         <button type="button" class="icon-btn" onClick={() => drawer.current.close()} title="关闭 (Esc)"><X size={16} /></button>
       </header>
       <div class="fv-body">
-        {ext === ".onnx" ? <NetronView src={src} name={name} />
-          : ext === ".npy" ? <NpyView src={src} />
-          : ext === ".json" ? <JsonView src={src} />
-          : ext === ".bin" ? <BinView src={src} />
-          : ext === ".dot" ? <DotView jobId={jobId} file={file} />
-          : ext === ".om" ? <div class="empty">om 模型为 NPU 专用格式，请下载后用 ATC 工具链查看</div>
-          : <TxtView src={src} />}
+        <FilePreview jobId={jobId} file={file} onDismiss={() => drawer.current.close()} />
       </div>
     </dialog>
   );
+}
+
+export function FilePreview({ jobId, file, onDismiss }) {
+  const name = file.path.split("/").pop();
+  const ext = name.slice(name.lastIndexOf(".")).toLowerCase();
+  const src = "/api/jobs/" + jobId + "/files?path=" + encodeURIComponent(file.path);
+  if (ext === ".onnx") return <NetronView src={src} name={name} onDismiss={onDismiss} />;
+  if (ext === ".npy") return <NpyView src={src} />;
+  if (ext === ".json") return <JsonView src={src} />;
+  if (ext === ".bin") return <BinView src={src} />;
+  if (ext === ".dot") return <DotView jobId={jobId} file={file} />;
+  if (ext === ".om") return <div class="empty">om 模型为 NPU 专用格式，请下载后用 ATC 工具链查看</div>;
+  if ([".txt", ".log", ".md", ".csv", ".cfg", ".ini", ".py"].includes(ext)) {
+    return file.live ? <LiveLog src={src + "&mode=tail"} /> : <TxtView src={src} />;
+  }
+  return <div class="empty">此文件可下载后查看。</div>;
+}
+
+function LiveLog({ src }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const request = new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const response = await fetch(src, { signal: request.signal });
+        if (!response.ok) throw new Error();
+        const content = await response.text();
+        if (!request.signal.aborted) {
+          setText(content);
+          setError(false);
+        }
+      } catch {
+        if (!request.signal.aborted) setError(true);
+      } finally {
+        if (!request.signal.aborted) timer = setTimeout(refresh, 1500);
+      }
+    }
+    void refresh();
+    return () => { request.abort(); clearTimeout(timer); };
+  }, [src]);
+  return <><p class="dim">{error ? "读取中断，正在重试" : "正在追加 · 最近 64 KB"}</p>
+    <pre class="term txt-view">{cleanLog(text)}</pre></>;
 }
 
 function fmtSize(n) {
@@ -71,10 +109,36 @@ function PreviewError({ error, retry }) {
 }
 
 /** ONNX → netron 内嵌（本地 /netron 静态前端，?url= 加载模型字节）。 */
-function NetronView({ src, name }) {
+function NetronView({ src, name, onDismiss }) {
+  const frame = useRef(null);
   const url = `/netron/index.html?url=${encodeURIComponent(src)}&identifier=${encodeURIComponent(name)}`;
+  useEffect(() => {
+    if (!onDismiss) return;
+    const element = frame.current;
+    let target;
+    const dismiss = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss();
+    };
+    const bind = () => {
+      target?.removeEventListener("keydown", dismiss, true);
+      target = element.contentDocument;
+      target?.addEventListener("keydown", dismiss, true);
+    };
+    element.addEventListener("load", bind);
+    bind();
+    return () => {
+      element.removeEventListener("load", bind);
+      target?.removeEventListener("keydown", dismiss, true);
+    };
+  }, [url, onDismiss]);
   return (
-    <iframe src={url} class="netron-frame" title="netron" />
+    <div class="onnx-view">
+      <iframe ref={frame} src={url} class="netron-frame" title="ONNX 模型查看器" />
+      <a class="btn tiny onnx-open" href={url} target="_blank" rel="noreferrer">在新窗口查看</a>
+    </div>
   );
 }
 
@@ -173,7 +237,7 @@ function DotView({ jobId, file }) {
 
 const ANSI_RE = /\[[0-9;]*m/g;
 export function cleanLog(text) {
-  return text.replace(ANSI_RE, "").replace(/\r/g, "\n").replace(/\n{3,}/g, "\n\n");
+  return text.replace(ANSI_RE, "").replace(/\r\n?/g, "\n");
 }
 
 function Loading() {

@@ -7,6 +7,9 @@ import { JobDetail } from "./views/JobDetail.jsx";
 import { JobOverview } from "./views/JobOverview.jsx";
 import { CaseDetail } from "./views/CaseDetail.jsx";
 import { Settings } from "./views/Settings.jsx";
+import { ProjectAnalysis } from "./views/ProjectAnalysis.jsx";
+import { JobWorkbench } from "./views/JobWorkbench.jsx";
+import { ScenarioPicker } from "./components/ScenarioPicker.jsx";
 
 function Redirect({ to }) {
   useEffect(() => route(to, true), []);
@@ -47,14 +50,22 @@ export function App() {
 
   const jobMatch = matchRoute("/jobs/:id");
   const ovMatch = matchRoute("/jobs/:id/overview");
+  const runMatch = matchRoute("/jobs/:id/run");
+  const artifactsMatch = matchRoute("/jobs/:id/artifacts");
   const caseMatch = matchRoute("/jobs/:id/cases/:cid");
   let page;
   if (matchRoute("/")) page = <JobList />;
   else if (matchRoute("/jobs")) page = <Redirect to="/" />;
   else if (matchRoute("/new")) page = <NewJob />;
   else if (matchRoute("/settings")) page = <Settings />;
+  else if (matchRoute("/knowledge")) page = <section><header class="page-head"><h1>测试知识库</h1></header>
+    <ScenarioPicker standalone />
+  </section>;
+  else if (matchRoute("/project/analysis")) page = <ProjectAnalysis />;
   else if (jobMatch) page = <JobDetail id={jobMatch.id} key={jobMatch.id} />;
   else if (ovMatch) page = <JobOverview id={ovMatch.id} key={ovMatch.id + "/ov"} />;
+  else if (runMatch) page = <JobWorkbench id={runMatch.id} key={runMatch.id} />;
+  else if (artifactsMatch) page = <JobWorkbench id={artifactsMatch.id} artifacts key={artifactsMatch.id} />;
   else if (caseMatch) page = <CaseDetail id={caseMatch.id} cid={caseMatch.cid}
     search={path.slice(pathname.length)} key={path} />;
   else page = <MissingPage />;

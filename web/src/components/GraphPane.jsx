@@ -32,7 +32,7 @@ function useGraphResource(url, kind) {
 export function GraphPane({ title, svgUrl, dotUrl, openUrl, compact, controls }) {
   const [view, setView] = useState("graph");
   const graph = useGraphResource(svgUrl, "svg");
-  const source = useGraphResource(dotUrl, "dot");
+  const source = useGraphResource(view === "dot" ? dotUrl : null, "dot");
   const svg = graph.text;
   const dot = source.text;
   const [zoom, setZoom] = useState(null);
@@ -99,7 +99,7 @@ export function GraphPane({ title, svgUrl, dotUrl, openUrl, compact, controls })
           <button type="button" class={"btn tiny" + (view === "graph" ? " primary" : "")}
             aria-pressed={view === "graph"} onClick={() => setView("graph")}>图</button>
           {dotUrl && <button type="button" class={"btn tiny" + (view === "dot" ? " primary" : "")}
-            aria-pressed={view === "dot"} onClick={() => setView("dot")}>dot 源码</button>}
+            aria-pressed={view === "dot"} onClick={() => setView("dot")}>DOT 源码</button>}
         </span>
         {controls}
         {openUrl && <a class="btn tiny" href={openUrl} target="_blank" rel="noreferrer">新窗口</a>}

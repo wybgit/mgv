@@ -28,6 +28,7 @@ DEFAULTS = {
         "do_funcsim": True,
         "do_analyze": True,
         "retry_budget": 3,
+        "force_discussion": False,
     },
     "npu": {
         "tool": "mindcmd",
@@ -42,6 +43,7 @@ DEFAULTS = {
         },
     },
     "pools": {"llm_concurrency": 4, "docker_concurrency": 2},
+    "git_cases": {"url": "", "branch": "main", "project": "mgv"},
 }
 
 

@@ -14,10 +14,12 @@ from pydantic import BaseModel, Field, StringConstraints
 from starlette.background import BackgroundTask
 
 from ..compare import PrecisionPolicy
+from ..dsl.contract import CaseContract
 from .. import config
 from ..harness.seeds import uploaded_seed_context
 from ..llm.client import LLMError
 from ..scenarios import list_scenarios, save_scenario, scenario_history
+from ..test_knowledge import REFERENCE_MODELS
 from ..core.runner import JobManager
 from ..core.events import EventStore
 
@@ -34,6 +36,13 @@ class JobOptions(BaseModel):
     soc: str = "Hi3519DV500"
     use_platform_profile: bool = False
     continuous: bool = False
+    batch_limit: int | None = Field(default=None, ge=1, le=10000)
+    use_knowledge_base: bool = False
+    review_before_run: bool = False
+    mode: Literal["standard", "full_auto"] = "standard"
+    agent_backend: Literal["configured", "claude", "opencode"] = "configured"
+    force_discussion: bool | None = None
+    max_discussion_rounds: int = Field(default=3, ge=1, le=3)
     precision: PrecisionPolicy | None = None
 
 
@@ -50,6 +59,8 @@ class SubmitBody(BaseModel):
 
 class ScenarioBody(BaseModel):
     name: ShortName
+    scope: Literal["general", "operator"] | None = None
+    category: ShortName | None = None
     prompts: list[PromptText] = Field(min_length=1, max_length=8)
     source: str = Field(default="", max_length=500)
     targets: list[Literal["Hi3516CV610", "Hi3519DV500"]] = Field(default_factory=list, max_length=2)
@@ -80,6 +91,16 @@ class ApplySupplementBody(BaseModel):
     indexes: list[int] = Field(min_length=1, max_length=8)
 
 
+class ReviewedCase(BaseModel):
+    case_id: str = Field(max_length=100)
+    rebuild_prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=65536)]
+    contract: CaseContract | None = None
+
+
+class ApprovePlanBody(BaseModel):
+    cases: list[ReviewedCase] = Field(min_length=1, max_length=72)
+
+
 def create_jobs_router(get_manager: Callable[[], JobManager],
                        get_store: Callable[[], EventStore]) -> APIRouter:
     r = APIRouter()
@@ -106,12 +127,25 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
 
     @r.get("/api/scenarios")
     async def scenarios():
-        return list_scenarios()
+        evidence = {}
+        for job in sorted(get_manager().jobs.values(), key=lambda job: job.created_ts, reverse=True):
+            source = job.options.get("model_source") or {}
+            entry_id = REFERENCE_MODELS.get(source.get("model_sha256"))
+            if not entry_id:
+                continue
+            for case in job.cases:
+                soc = (case.stages.get("atc_compile", {}).get("summary") or {}).get("observed_soc")
+                if soc and case.stages.get("compare", {}).get("status") == "passed":
+                    evidence.setdefault(entry_id, {}).setdefault(soc, {
+                        "soc": soc, "job_id": job.job_id, "case_id": case.case_id, "attempt": case.attempt,
+                    })
+        return [{**entry, "evidence": list(evidence.get(entry["id"], {}).values())}
+                if entry["version"] == 1 and entry["id"] in evidence else entry for entry in list_scenarios()]
 
     @r.post("/api/scenarios", status_code=201)
     async def create_scenario(body: ScenarioBody):
         try:
-            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}))
+            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}, exclude_none=True))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -125,7 +159,7 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
     @r.put("/api/scenarios/{scenario_id}")
     async def update_scenario(scenario_id: str, body: ScenarioBody):
         try:
-            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}),
+            return save_scenario(body.name, body.prompts, body.model_dump(exclude={"name", "prompts", "version"}, exclude_none=True),
                                  scenario_id, body.version)
         except KeyError as exc:
             raise HTTPException(404, "场景不存在") from exc
@@ -144,6 +178,38 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
             raise HTTPException(404, "job not found")
         return snap
 
+    @r.get("/api/jobs/{job_id}/workbench")
+    async def workbench(job_id: str, case_id: str | None = None, attempt: int | None = None):
+        from ..core.workbench import workbench_snapshot
+
+        manager = get_manager()
+        job = manager.jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "任务不存在")
+        try:
+            return await asyncio.to_thread(workbench_snapshot, manager, job, case_id, attempt)
+        except KeyError as exc:
+            raise HTTPException(404, "用例或执行尝试不存在") from exc
+
+    @r.get("/api/jobs/{job_id}/plan-review")
+    async def review_plan(job_id: str):
+        job = get_manager().jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "任务不存在")
+        if job.status != "review":
+            raise HTTPException(409, "当前任务没有待确认的测试计划")
+        return {"cases": job.review_plan}
+
+    @r.post("/api/jobs/{job_id}/plan-review/approve", status_code=202)
+    async def approve_plan(job_id: str, body: ApprovePlanBody):
+        try:
+            get_manager().approve_plan(job_id, [item.model_dump(mode="json", exclude_unset=True) for item in body.cases])
+        except KeyError as exc:
+            raise HTTPException(404, "任务不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"message": "已开始执行确认的用例"}
+
     @r.post("/api/jobs/{job_id}/tasks", status_code=201)
     async def add_task(job_id: str, body: AddTaskBody):
         try:
@@ -154,15 +220,22 @@ def create_jobs_router(get_manager: Callable[[], JobManager],
             raise HTTPException(409, str(exc)) from exc
         return {"case_id": case_id}
 
-    @r.post("/api/jobs/{job_id}/revise", status_code=202)
-    async def revise(job_id: str, body: SupplementBody):
+    async def submit_revision(job_id: str, body: SupplementBody, *, replace_prompt: bool):
         try:
-            new_id = await get_manager().revise_plan(job_id, body.prompt)
+            new_id = await get_manager().revise_plan(job_id, body.prompt, replace_prompt=replace_prompt)
         except KeyError as exc:
             raise HTTPException(404, "原任务不存在") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"job_id": new_id}
+
+    @r.post("/api/jobs/{job_id}/revise", status_code=202)
+    async def revise(job_id: str, body: SupplementBody):
+        return await submit_revision(job_id, body, replace_prompt=False)
+
+    @r.post("/api/jobs/{job_id}/resubmit", status_code=202)
+    async def resubmit(job_id: str, body: SupplementBody):
+        return await submit_revision(job_id, body, replace_prompt=True)
 
     @r.post("/api/jobs/{job_id}/supplement/preview")
     async def preview_supplement(job_id: str, body: SupplementBody):

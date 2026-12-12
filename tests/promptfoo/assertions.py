@@ -1,15 +1,40 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.harness.prompt import parse_intent
+from app.llm.jsonl import extract_json
+from app.stages.analyze import _validate_findings
 
 
 def grade(passed: bool, reason: str) -> dict:
     return {"pass": passed, "score": int(passed), "reason": reason}
+
+
+def check_analysis(output, context):
+    variables = context["vars"]
+    audit = variables["audit"]
+    cases = [SimpleNamespace(case_id=case_id, status="failed") for case_id in audit["case_ids"]]
+    try:
+        verdict = extract_json(output)
+        raw_stages = [item["stage"] for item in verdict["findings"]]
+        findings = _validate_findings(verdict, cases, audit["evidence"])
+    except (ValueError, KeyError, TypeError):
+        return grade(False, "归因结构、用例覆盖或证据引用不符合规范。")
+    expected = variables["expected"]
+    if len(findings) != 1 or raw_stages != [expected["stage"]] or findings[0]["confidence"] != expected["confidence"]:
+        return grade(False, "未正确按共同原因分组，或原始回答的阶段、确认程度不符合预期。")
+    if expected.get("category") and expected["category"] != verdict.get("category"):
+        return grade(False, "归因类别不符合判定。")
+    if findings[0]["confidence"] == "confirmed":
+        cited = set(findings[0]["evidence_ids"])
+        if {item["case_id"] for item in audit["evidence"] if item["id"] in cited} != set(audit["case_ids"]):
+            return grade(False, "已确认的分组缺少部分用例的证据。")
+    return grade(True, "分组、原因阶段、确认程度和证据引用符合预期。")
 
 
 def check_intent(output, context):
